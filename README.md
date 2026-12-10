@@ -1,0 +1,59 @@
+# ResolveX API
+
+Helpdesk & Customer Support Management API.
+
+## Phase 1
+- FastAPI application foundation
+- SQLite + SQLAlchemy 2.0
+- Alembic migrations
+- JWT authentication
+- Argon2 password hashing
+- Admin, Agent, Customer roles
+- User registration, login, profile and admin user listing
+- Pytest coverage for authentication
+
+## Setup (Windows PowerShell)
+
+```powershell
+py -3.14 -m venv venv
+.\venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+Copy-Item .env.example .env
+python -c "import secrets; print(secrets.token_urlsafe(48))"
+```
+
+Put the generated value in `SECRET_KEY` inside `.env`.
+
+Run migrations and start the API:
+
+```powershell
+alembic upgrade head
+uvicorn app.main:app --reload
+```
+
+Open http://127.0.0.1:8000/docs
+
+## Create an initial admin
+
+```powershell
+python -m app.create_admin
+```
+
+The script prompts for name, email and password. Keep the admin credentials secure.
+
+## Tests
+
+```powershell
+pytest -q
+```
+
+## API endpoints
+
+- `GET /api/v1/health`
+- `POST /api/v1/auth/register`
+- `POST /api/v1/auth/login` (OAuth2 form: username=email, password=password)
+- `GET /api/v1/auth/me`
+- `GET /api/v1/users` (Admin only)
+- `GET /api/v1/users/{user_id}` (Admin only)
+
+Public registration always creates a Customer. Admin and Agent accounts must be provisioned by an administrator; Phase 1 includes a CLI for the initial Admin.
