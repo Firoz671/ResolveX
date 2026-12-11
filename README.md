@@ -1,6 +1,7 @@
 # ResolveX API
 
-Helpdesk & Customer Support Management API.
+Helpdesk & Customer Support Management API built with FastAPI, SQLAlchemy 2.0,
+SQLite, Alembic, JWT authentication and Argon2 password hashing.
 
 ## Phase 1
 - FastAPI application foundation
@@ -21,6 +22,62 @@ Helpdesk & Customer Support Management API.
 - Ticket lifecycle status transitions for admins and assigned agents
 - Ticket priority management for admins and assigned agents
 - Role-scoped ticket search, filtering, sorting and pagination
+- Comprehensive lifecycle, authorization, validation and regression tests
+
+## Roles and permissions
+
+| Capability | Customer | Agent | Admin |
+| --- | --- | --- | --- |
+| Create tickets | Yes, for self | No | No |
+| List/read tickets | Own tickets | Assigned tickets | All tickets |
+| Edit ticket content | Own open tickets | No | Any ticket |
+| Assign/reassign/unassign | No | No | Yes |
+| Change status | No | Assigned tickets | Any ticket |
+| Change priority | No | Assigned tickets | Any ticket |
+| List users | No | No | Yes |
+
+- Public registration always creates a **Customer** account.
+- There is no user-management API yet. `python -m app.create_admin` creates the
+  initial administrator. Agent and additional admin accounts must be provisioned
+  as an operational database/script step.
+- Every API endpoint except `GET /api/v1/health`, `POST /api/v1/auth/register`
+  and `POST /api/v1/auth/login` requires
+  `Authorization: Bearer <access_token>`.
+- An inaccessible ticket returns **404**, not 403, so ticket existence is not
+  disclosed across visibility scopes.
+
+## Ticket lifecycle
+
+Statuses: `open`, `in_progress`, `pending`, `resolved`, `closed`.
+
+Allowed transitions:
+
+| From | To |
+| --- | --- |
+| `open` | `in_progress` |
+| `in_progress` | `pending`, `resolved` |
+| `pending` | `in_progress`, `resolved` |
+| `resolved` | `closed`, `in_progress` (reopen) |
+| `closed` | none (terminal) |
+
+Lifecycle rules:
+
+- Resolving a ticket sets `resolved_at`; closing it sets `closed_at` and keeps
+  `resolved_at`.
+- Reopening a resolved ticket (`resolved` -> `in_progress`) clears both
+  `resolved_at` and `closed_at`.
+- Closed tickets reject every staff status change with **409 Conflict**.
+- Customers may edit ticket content only while the ticket is `open`.
+  Once staff move it to any other status, a customer edit returns
+  **409 Conflict**.
+- Admins may edit ticket content regardless of status. Agents may not edit
+  ticket content.
+- Priority changes are independent of the lifecycle and preserve status,
+  assignment, `resolved_at` and `closed_at`. Staff may change priority on
+  resolved or closed tickets.
+- Assignment does not change status, priority, content, `resolved_at` or
+  `closed_at` (only `updated_at` is refreshed). Only active users with the
+  `agent` role can be assigned; `assigned_agent_id: null` unassigns a ticket.
 
 ## Setup (Windows PowerShell)
 
@@ -32,7 +89,8 @@ Copy-Item .env.example .env
 python -c "import secrets; print(secrets.token_urlsafe(48))"
 ```
 
-Put the generated value in `SECRET_KEY` inside `.env`.
+Put the generated value in `SECRET_KEY` inside `.env`. Do not commit `.env`.
+For production, set `DEBUG=False`.
 
 Run migrations and start the API:
 
@@ -42,6 +100,10 @@ uvicorn app.main:app --reload
 ```
 
 Open http://127.0.0.1:8000/docs
+
+The `ticket_categories` table is seeded by the Phase 2 migration with
+`General`, `Technical Support`, `Billing` and `Account Issues`. Tickets can only
+reference an existing active category.
 
 ## Create an initial admin
 
@@ -57,27 +119,152 @@ The script prompts for name, email and password. Keep the admin credentials secu
 pytest -q
 ```
 
+The suite currently contains 218 tests covering authentication, role visibility,
+creation, editing, assignment, lifecycle transitions, priority updates, search,
+filters, sorting, pagination, invalid input, database constraints and complete
+end-to-end workflows.
+
+Coverage reporting is not part of the default dependencies. If `pytest-cov` is
+installed in the environment, run:
+
+```powershell
+pytest --cov=app --cov-report=term-missing
+```
+
+## Migration checks
+
+```powershell
+alembic current
+alembic check
+```
+
+`alembic check` should report no new upgrade operations.
+
 ## API endpoints
 
-- `GET /api/v1/health`
-- `POST /api/v1/auth/register`
-- `POST /api/v1/auth/login` (OAuth2 form: username=email, password=password)
-- `GET /api/v1/auth/me`
-- `GET /api/v1/users` (Admin only)
-- `GET /api/v1/users/{user_id}` (Admin only)
-- `POST /api/v1/tickets` (Customer only)
-- `GET /api/v1/tickets` (Customers: own; Agents: assigned; Admins: all)
-  - Optional query parameters: `search`, `status`, `priority`, `category_id`, `assigned_agent_id`, `customer_id`, `date_from`, `date_to`, `sort_by`, `sort_order`, `skip`, `limit`
-  - `search` matches ticket number, title and description (case-insensitive)
-  - `date_from` and `date_to` are inclusive UTC dates
-  - `assigned_agent_id=0` returns unassigned tickets
-  - `sort_by` is one of `created_at`, `updated_at`, `priority`; `sort_order` is `asc` or `desc`
-  - Pagination defaults to `skip=0&limit=20`; maximum `limit` is 100
-- `GET /api/v1/tickets/assigned?skip=0&limit=20` (Agents only)
-- `GET /api/v1/tickets/{ticket_id}` (same visibility rules as listing)
-- `PATCH /api/v1/tickets/{ticket_id}` (Customers: own open tickets; Admins: any ticket)
-- `PATCH /api/v1/tickets/{ticket_id}/assign` (Admin only; `assigned_agent_id` may be null to unassign)
-- `PATCH /api/v1/tickets/{ticket_id}/status` (Admins: any ticket; Agents: assigned tickets only)
-- `PATCH /api/v1/tickets/{ticket_id}/priority` (Admins: any ticket; Agents: assigned tickets only)
+### Health
 
-Public registration always creates a Customer. Admin and Agent accounts must be provisioned by an administrator; Phase 1 includes a CLI for the initial Admin.
+- `GET /api/v1/health` — public; returns `{"status": "healthy", ...}`.
+
+### Authentication
+
+- `POST /api/v1/auth/register` — public.
+  - Body: `full_name` (2-120 chars), `email`, `password` (8-128 chars).
+  - Creates a Customer only. Returns **201** with the user.
+  - **409** if the email already exists; **422** for invalid input.
+- `POST /api/v1/auth/login` — public OAuth2 password form
+  (`username` = email, `password` = password).
+  - **200**: `{"access_token": "...", "token_type": "bearer"}`.
+  - **401** for invalid credentials; **403** for an inactive account.
+- `GET /api/v1/auth/me` — authenticated.
+  - **200** with the current user; **401** for a missing, invalid, expired or
+    inactive-user token.
+
+User responses contain `id`, `full_name`, `email`, `role`, `is_active`,
+`created_at` and `updated_at`. Password hashes are never returned.
+
+### Users (Admin only)
+
+- `GET /api/v1/users` — **200** with all users.
+- `GET /api/v1/users/{user_id}` — **200** with one user; **404** if missing.
+- Non-admins receive **403**.
+
+### Tickets
+
+Ticket responses contain `id`, `ticket_number`, `title`, `description`,
+`status`, `priority`, `category_id`, `customer_id`, `assigned_agent_id`,
+`created_at`, `updated_at`, `resolved_at` and `closed_at`. All timestamps are
+UTC. Customer/agent details and credentials are not embedded in ticket responses.
+
+- `POST /api/v1/tickets` — **Customer only**.
+  - Body: `title` (1-200 chars), `description` (non-empty), `category_id`.
+  - Server-owned fields (`customer_id`, `status`, `priority`, `ticket_number`,
+    timestamps, `assigned_agent_id`) are rejected with **422**.
+  - **201** with the ticket. **404** if the category does not exist;
+    **422** if the category is inactive.
+- `GET /api/v1/tickets` — authenticated; visibility is role-scoped:
+  Customers see their own tickets, Agents see tickets assigned to them, Admins
+  see all tickets.
+  - Query parameters:
+    - `search` — case-insensitive substring match on ticket number, title or
+      description. `%` and `_` are treated literally; blank search is ignored.
+    - `status` — `open`, `in_progress`, `pending`, `resolved` or `closed`.
+    - `priority` — `low`, `medium`, `high` or `urgent`.
+    - `category_id` — positive category ID.
+    - `assigned_agent_id` — agent ID; `0` selects unassigned tickets.
+    - `customer_id` — positive customer ID.
+    - `date_from`, `date_to` — inclusive UTC dates matched against
+      `created_at`; `date_to` must not be earlier than `date_from`.
+    - `sort_by` — `created_at` (default), `updated_at` or `priority`.
+    - `sort_order` — `asc` or `desc` (default `desc`).
+    - `skip` — default `0`, minimum `0`.
+    - `limit` — default `20`, minimum `1`, maximum `100`.
+  - Filters combine with AND logic and never override role visibility.
+    Customers may only pass their own `customer_id`; Agents may only pass their
+    own non-zero `assigned_agent_id`. A cross-scope identity filter returns
+    **403**. Other non-identity filters are safely intersected with visibility.
+  - Default ordering is newest first. Sorting ties are broken by ticket ID for
+    deterministic pagination.
+  - Returns **200** with a list (possibly empty); **422** for invalid query
+    values.
+- `GET /api/v1/tickets/assigned?skip=0&limit=20` — **Agent only**.
+  - Returns **200** with the agent's assigned tickets, newest first.
+  - **403** for Customers/Admins; **422** for invalid pagination.
+- `GET /api/v1/tickets/{ticket_id}` — authenticated.
+  - **200** with the ticket if it is visible to the caller.
+  - **404** if the ticket does not exist or is outside the caller's visibility.
+  - **422** if `ticket_id` is not an integer.
+- `PATCH /api/v1/tickets/{ticket_id}` — Customers and Admins only.
+  - Body: at least one of `title`, `description`, `category_id`; explicit
+    `null` and unknown fields are rejected with **422**.
+  - Customers may edit only their own `open` tickets. Admins may edit any
+    ticket, including resolved and closed tickets. Agents receive **403**.
+  - **200** with the updated ticket; **404** if missing/not visible or the new
+    category does not exist; **409** when a customer edits a non-open ticket;
+    **422** for invalid input or an inactive category.
+- `PATCH /api/v1/tickets/{ticket_id}/assign` — **Admin only**.
+  - Body: `assigned_agent_id` — positive user ID, or `null` to unassign.
+  - The target user must exist, have the `agent` role and be active.
+  - **200** with the ticket. **404** if the ticket or target user is missing;
+    **422** if the target is not an active Agent or the payload is malformed.
+  - Reassignment replaces the current assignee. Assignment does not alter
+    status, priority, content, `resolved_at` or `closed_at`; only `updated_at`
+    is refreshed.
+- `PATCH /api/v1/tickets/{ticket_id}/status` — Admins and Agents.
+  - Body: `status` — one of the five documented statuses.
+  - Admins may act on any ticket; Agents only on tickets assigned to them.
+  - Only transitions in the lifecycle table above are accepted.
+  - **200** with the ticket; **403** for Customers; **404** if missing or not
+    visible to the Agent; **409** for an invalid/terminal transition;
+    **422** for a malformed status value.
+- `PATCH /api/v1/tickets/{ticket_id}/priority` — Admins and Agents.
+  - Body: `priority` — `low`, `medium`, `high` or `urgent`.
+  - Admins may act on any ticket; Agents only on tickets assigned to them.
+  - **200** with the ticket; **403** for Customers; **404** if missing or not
+    visible to the Agent; **422** for a malformed priority value.
+  - Priority changes preserve status, assignment and lifecycle timestamps,
+    including on closed tickets.
+
+## Error status codes
+
+- **401 Unauthorized** — missing, malformed, invalid, expired or inactive-user
+  token.
+- **403 Forbidden** — authenticated but the role or filter scope is not allowed.
+- **404 Not Found** — missing resource or a ticket outside the caller's
+  visibility scope.
+- **409 Conflict** — invalid ticket status transition, or a customer editing a
+  ticket that is no longer open.
+- **422 Unprocessable Content** — schema validation failure, invalid enum value,
+  inactive category, or invalid assignment target.
+
+## Security notes
+
+- Generate a unique `SECRET_KEY` for every environment and never commit `.env`.
+- If `.env` was previously tracked, untrack it (`git rm --cached .env`), rotate
+  the secret and purge it from repository history before sharing the repository.
+- If a secret key is exposed, rotate it immediately; existing JWTs become invalid.
+- Keep `DEBUG=False` in production.
+- Ticket visibility is enforced in the service layer for listing, detail and all
+  staff actions; agents cannot act on unassigned or another agent's tickets.
+- Search input is parameterised and LIKE wildcards are escaped; no raw SQL is
+  built from user input.

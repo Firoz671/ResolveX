@@ -1,3 +1,5 @@
+from datetime import datetime
+
 import pytest
 
 from app.core.security import hash_password
@@ -441,3 +443,73 @@ def test_assignment_is_reflected_in_existing_agent_visibility(
     general_listing = client.get("/api/v1/tickets", headers=agent_headers)
     assert general_listing.status_code == 200
     assert [item["id"] for item in general_listing.json()] == [ticket["id"]]
+
+
+def test_assigning_the_same_agent_twice_is_idempotent(client, session_factory):
+    admin = _create_user(session_factory, UserRole.ADMIN, "admin@example.com")
+    agent = _create_user(session_factory, UserRole.AGENT, "agent@example.com")
+    customer = _create_user(session_factory, UserRole.CUSTOMER, "customer@example.com")
+    category = _create_category(session_factory)
+    customer_headers = _login(client, customer.email)
+    admin_headers = _login(client, admin.email)
+    ticket = _create_ticket(client, customer_headers, category.id)
+
+    first = _assign(client, admin_headers, ticket["id"], agent.id)
+    second = _assign(client, admin_headers, ticket["id"], agent.id)
+
+    assert first.status_code == 200, first.text
+    assert second.status_code == 200, second.text
+    assert second.json()["assigned_agent_id"] == agent.id
+    assert _stored_ticket(session_factory, ticket["id"]).assigned_agent_id == agent.id
+
+
+def test_assignment_preserves_lifecycle_fields(client, session_factory):
+    admin = _create_user(session_factory, UserRole.ADMIN, "admin@example.com")
+    agent = _create_user(session_factory, UserRole.AGENT, "agent@example.com")
+    customer = _create_user(session_factory, UserRole.CUSTOMER, "customer@example.com")
+    category = _create_category(session_factory)
+    customer_headers = _login(client, customer.email)
+    admin_headers = _login(client, admin.email)
+    ticket = _create_ticket(client, customer_headers, category.id)
+
+    resolved_at = datetime(2026, 4, 1, 9, 30, 0)
+    with session_factory() as db:
+        stored = db.get(Ticket, ticket["id"])
+        stored.status = "resolved"
+        stored.priority = "urgent"
+        stored.resolved_at = resolved_at
+        db.commit()
+
+    response = _assign(client, admin_headers, ticket["id"], agent.id)
+
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["assigned_agent_id"] == agent.id
+    assert data["status"] == "resolved"
+    assert data["priority"] == "urgent"
+    assert data["resolved_at"] is not None
+    assert data["closed_at"] is None
+
+    stored = _stored_ticket(session_factory, ticket["id"])
+    assert stored.status == "resolved"
+    assert stored.priority == "urgent"
+    assert stored.resolved_at == resolved_at
+    assert stored.closed_at is None
+
+
+def test_assign_rejects_inactive_agent(client, session_factory):
+    admin = _create_user(session_factory, UserRole.ADMIN, "admin@example.com")
+    inactive_agent = _create_user(
+        session_factory, UserRole.AGENT, "inactive@example.com", is_active=False
+    )
+    customer = _create_user(session_factory, UserRole.CUSTOMER, "customer@example.com")
+    category = _create_category(session_factory)
+    customer_headers = _login(client, customer.email)
+    admin_headers = _login(client, admin.email)
+    ticket = _create_ticket(client, customer_headers, category.id)
+
+    response = _assign(client, admin_headers, ticket["id"], inactive_agent.id)
+
+    assert response.status_code == 422, response.text
+    stored = _stored_ticket(session_factory, ticket["id"])
+    assert stored.assigned_agent_id is None

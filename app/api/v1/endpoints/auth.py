@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user, get_db
@@ -14,18 +15,27 @@ router = APIRouter(prefix="/auth", tags=["Authentication"])
 
 @router.post("/register", response_model=UserRead, status_code=status.HTTP_201_CREATED)
 def register(payload: UserCreate, db: Session = Depends(get_db)) -> User:
-    existing_user = db.scalar(select(User).where(User.email == payload.email))
+    email = str(payload.email).lower()
+    existing_user = db.scalar(select(User).where(User.email == email))
     if existing_user:
-        raise HTTPException(status_code=409, detail="An account with this email already exists")
+        raise HTTPException(
+            status_code=409, detail="An account with this email already exists"
+        )
 
     user = User(
         full_name=payload.full_name,
-        email=str(payload.email).lower(),
+        email=email,
         hashed_password=hash_password(payload.password),
         role=UserRole.CUSTOMER.value,
     )
     db.add(user)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=409, detail="An account with this email already exists"
+        ) from exc
     db.refresh(user)
     return user
 

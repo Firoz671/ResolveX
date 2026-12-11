@@ -228,3 +228,101 @@ def test_foreign_key_delete_rules(db_session):
         db_session.delete(customer)
         db_session.commit()
     db_session.rollback()
+
+    with pytest.raises(IntegrityError):
+        db_session.delete(category)
+        db_session.commit()
+    db_session.rollback()
+
+
+def test_missing_category_reference_is_rejected(db_session):
+    customer = create_user(db_session, UserRole.CUSTOMER, "customer@example.com")
+
+    ticket = Ticket(
+        title="Missing category",
+        description="The category does not exist.",
+        customer=customer,
+        category_id=999_999,
+    )
+    db_session.add(ticket)
+
+    with pytest.raises(InvalidTicketReferenceError, match="category does not exist"):
+        db_session.commit()
+    db_session.rollback()
+
+
+def test_missing_assigned_agent_reference_is_rejected(db_session):
+    customer = create_user(db_session, UserRole.CUSTOMER, "customer@example.com")
+    category = create_category(db_session)
+
+    ticket = Ticket(
+        title="Missing agent",
+        description="The assigned agent does not exist.",
+        customer=customer,
+        category=category,
+        assigned_agent_id=999_999,
+    )
+    db_session.add(ticket)
+
+    with pytest.raises(
+        InvalidTicketReferenceError, match="assigned agent does not exist"
+    ):
+        db_session.commit()
+    db_session.rollback()
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("status", "invalid"),
+        ("status", "OPEN"),
+        ("priority", "critical"),
+        ("priority", "URGENT"),
+    ],
+)
+def test_database_check_constraints_reject_invalid_enums(
+    db_session, field, value
+):
+    customer = create_user(db_session, UserRole.CUSTOMER, "customer@example.com")
+    category = create_category(db_session)
+
+    ticket = Ticket(
+        title="Invalid enum value",
+        description="Database check constraints must reject unknown values.",
+        customer=customer,
+        category=category,
+        **{field: value},
+    )
+    db_session.add(ticket)
+
+    with pytest.raises(IntegrityError):
+        db_session.commit()
+    db_session.rollback()
+
+
+def test_assigned_agent_foreign_key_rejects_missing_user(db_session):
+    customer = create_user(db_session, UserRole.CUSTOMER, "customer@example.com")
+    category = create_category(db_session)
+
+    with pytest.raises(IntegrityError):
+        db_session.execute(
+            text(
+                """
+                INSERT INTO tickets (
+                    ticket_number, title, description, status, priority,
+                    category_id, customer_id, assigned_agent_id,
+                    created_at, updated_at
+                ) VALUES (
+                    'TKT-FK-AGENT', 'Missing agent', 'Foreign key test',
+                    'open', 'low', :category_id, :customer_id, 999999,
+                    :now, :now
+                )
+                """
+            ),
+            {
+                "category_id": category.id,
+                "customer_id": customer.id,
+                "now": "2026-12-11 00:00:00",
+            },
+        )
+    db_session.rollback()

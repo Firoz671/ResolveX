@@ -90,6 +90,8 @@ def _get_assignable_agent(db: Session, agent_id: int) -> User:
         raise AssignedAgentNotFoundError("Assigned agent not found")
     if agent.role != UserRole.AGENT.value:
         raise InvalidAssignedAgentError("Assigned agent must have the agent role")
+    if not agent.is_active:
+        raise InvalidAssignedAgentError("Assigned agent must be active")
     return agent
 
 

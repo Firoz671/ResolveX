@@ -805,3 +805,45 @@ def test_empty_search_and_empty_results(workspace):
     ):
         response = _list(workspace.client, workspace.admin_headers, **params)
         assert _ids(response) == [], params
+
+
+def test_search_escapes_backslashes_and_like_wildcards(workspace):
+    backslash_ticket = workspace.create_ticket(
+        title=r"Path C:\Temp\resolvex.log",
+        description=r"Log written under C:\Temp and not elsewhere.",
+    )
+    percent_ticket = workspace.create_ticket(title="Disk usage at 100%")
+    underscore_ticket = workspace.create_ticket(title="Error_code lookup")
+    workspace.create_ticket(title="Unrelated ticket")
+
+    assert _ids(
+        _list(workspace.client, workspace.admin_headers, search=r"C:\Temp")
+    ) == [backslash_ticket["id"]]
+    assert _ids(
+        _list(workspace.client, workspace.admin_headers, search="100%")
+    ) == [percent_ticket["id"]]
+    assert _ids(
+        _list(workspace.client, workspace.admin_headers, search="error_code")
+    ) == [underscore_ticket["id"]]
+
+
+@pytest.mark.parametrize(
+    "search",
+    [
+        "' OR 1=1 --",
+        '" OR "1"="1',
+        "100%' OR '1'='1",
+        "'; DROP TABLE tickets; --",
+        "\\",
+    ],
+)
+def test_search_treats_sql_and_like_metacharacters_as_literal_text(
+    workspace, search
+):
+    ticket = workspace.create_ticket(title="Safe ticket")
+
+    response = _list(workspace.client, workspace.admin_headers, search=search)
+
+    assert _ids(response) == []
+    # The table is still intact and readable after the search.
+    assert _ids(_list(workspace.client, workspace.admin_headers)) == [ticket["id"]]

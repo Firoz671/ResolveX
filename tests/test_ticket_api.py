@@ -1,3 +1,5 @@
+from datetime import datetime
+
 import pytest
 from sqlalchemy import func, select
 
@@ -556,3 +558,152 @@ def test_ticket_endpoints_require_authentication(client):
         == 401
     )
     assert client.patch("/api/v1/tickets/1", json={"title": "Update"}).status_code == 401
+
+
+def test_customer_can_view_own_closed_ticket(client, session_factory):
+    customer = _create_user(session_factory, UserRole.CUSTOMER, "customer@example.com")
+    category = _create_category(session_factory)
+    headers = _login(client, customer.email)
+    ticket = _create_ticket(client, headers, category.id)
+    _update_ticket_record(
+        session_factory,
+        ticket["id"],
+        status="closed",
+        resolved_at=datetime(2026, 1, 1),
+        closed_at=datetime(2026, 1, 2),
+    )
+
+    listing = client.get("/api/v1/tickets", headers=headers)
+    assert listing.status_code == 200, listing.text
+    assert [item["id"] for item in listing.json()] == [ticket["id"]]
+    assert listing.json()[0]["status"] == "closed"
+
+    detail = client.get(f"/api/v1/tickets/{ticket['id']}", headers=headers)
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["status"] == "closed"
+
+
+def test_admin_can_edit_closed_ticket(client, session_factory):
+    admin = _create_user(session_factory, UserRole.ADMIN, "admin@example.com")
+    agent = _create_user(session_factory, UserRole.AGENT, "agent@example.com")
+    customer = _create_user(session_factory, UserRole.CUSTOMER, "customer@example.com")
+    category = _create_category(session_factory)
+    customer_headers = _login(client, customer.email)
+    ticket = _create_ticket(client, customer_headers, category.id)
+    _update_ticket_record(
+        session_factory,
+        ticket["id"],
+        status="closed",
+        assigned_agent_id=agent.id,
+        resolved_at=datetime(2026, 1, 1),
+        closed_at=datetime(2026, 1, 2),
+    )
+
+    admin_headers = _login(client, admin.email)
+    response = client.patch(
+        f"/api/v1/tickets/{ticket['id']}",
+        json={"title": "Admin corrected title", "description": "Corrected description"},
+        headers=admin_headers,
+    )
+
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["title"] == "Admin corrected title"
+    assert data["description"] == "Corrected description"
+    assert data["status"] == "closed"
+    assert data["assigned_agent_id"] == agent.id
+    assert data["resolved_at"] is not None
+    assert data["closed_at"] is not None
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {},
+        {"title": "", "description": "Description", "category_id": 1},
+        {"title": "   ", "description": "Description", "category_id": 1},
+        {"title": "x" * 201, "description": "Description", "category_id": 1},
+        {"title": "Ticket", "description": "", "category_id": 1},
+        {"title": "Ticket", "description": "   ", "category_id": 1},
+        {"title": "Ticket", "description": "Description", "category_id": 0},
+        {"title": "Ticket", "description": "Description", "category_id": -1},
+        {"title": "Ticket", "description": "Description", "category_id": "abc"},
+        {
+            "title": "Ticket",
+            "description": "Description",
+            "category_id": 1,
+            "unexpected": True,
+        },
+    ],
+)
+def test_create_ticket_validates_payload(client, session_factory, payload):
+    customer = _create_user(session_factory, UserRole.CUSTOMER, "customer@example.com")
+    category = _create_category(session_factory)
+    headers = _login(client, customer.email)
+    if payload.get("category_id") == 1:
+        payload = {**payload, "category_id": category.id}
+
+    response = client.post("/api/v1/tickets", json=payload, headers=headers)
+
+    assert response.status_code == 422, response.text
+    assert _ticket_count(session_factory) == 0
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {},
+        {"title": None},
+        {"title": ""},
+        {"title": "   "},
+        {"title": "x" * 201},
+        {"description": None},
+        {"description": ""},
+        {"description": "   "},
+        {"category_id": None},
+        {"category_id": 0},
+        {"category_id": -1},
+        {"title": "Updated title", "unexpected": True},
+    ],
+)
+def test_update_ticket_validates_payload(client, session_factory, payload):
+    customer = _create_user(session_factory, UserRole.CUSTOMER, "customer@example.com")
+    category = _create_category(session_factory)
+    headers = _login(client, customer.email)
+    ticket = _create_ticket(client, headers, category.id)
+
+    response = client.patch(
+        f"/api/v1/tickets/{ticket['id']}", json=payload, headers=headers
+    )
+
+    assert response.status_code == 422, response.text
+    stored = _stored_ticket(session_factory, ticket["id"])
+    assert stored.title == ticket["title"]
+    assert stored.description == ticket["description"]
+    assert stored.category_id == category.id
+
+
+def test_update_missing_ticket_returns_404_for_authorized_roles(
+    client, session_factory
+):
+    admin = _create_user(session_factory, UserRole.ADMIN, "admin@example.com")
+    customer = _create_user(session_factory, UserRole.CUSTOMER, "customer@example.com")
+
+    for headers in (
+        _login(client, admin.email),
+        _login(client, customer.email),
+    ):
+        response = client.patch(
+            "/api/v1/tickets/999999", json={"title": "Missing"}, headers=headers
+        )
+        assert response.status_code == 404, response.text
+
+
+def test_ticket_detail_rejects_non_integer_and_missing_ids(client, session_factory):
+    customer = _create_user(session_factory, UserRole.CUSTOMER, "customer@example.com")
+    headers = _login(client, customer.email)
+
+    assert client.get("/api/v1/tickets/not-a-number", headers=headers).status_code == 422
+    assert client.get("/api/v1/tickets/1.5", headers=headers).status_code == 422
+    assert client.get("/api/v1/tickets/-1", headers=headers).status_code == 404
+    assert client.get("/api/v1/tickets/0", headers=headers).status_code == 404
