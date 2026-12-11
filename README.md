@@ -18,6 +18,8 @@ Helpdesk & Customer Support Management API.
 - Ticket content editing for customers (own open tickets) and admins
 - Admin-only ticket assignment, reassignment and unassignment
 - Agent-specific listing of assigned tickets
+- Ticket lifecycle status transitions for admins and assigned agents
+- Ticket priority management for admins and assigned agents
 
 ## Setup (Windows PowerShell)
 
@@ -68,5 +70,7 @@ pytest -q
 - `GET /api/v1/tickets/{ticket_id}` (same visibility rules as listing)
 - `PATCH /api/v1/tickets/{ticket_id}` (Customers: own open tickets; Admins: any ticket)
 - `PATCH /api/v1/tickets/{ticket_id}/assign` (Admin only; `assigned_agent_id` may be null to unassign)
+- `PATCH /api/v1/tickets/{ticket_id}/status` (Admins: any ticket; Agents: assigned tickets only)
+- `PATCH /api/v1/tickets/{ticket_id}/priority` (Admins: any ticket; Agents: assigned tickets only)
 
 Public registration always creates a Customer. Admin and Agent accounts must be provisioned by an administrator; Phase 1 includes a CLI for the initial Admin.

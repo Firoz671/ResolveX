@@ -7,9 +7,17 @@ from app.api.deps import (
     require_admin,
     require_agent,
     require_customer,
+    require_staff,
 )
 from app.models.user import User
-from app.schemas.ticket import TicketAssign, TicketCreate, TicketRead, TicketUpdate
+from app.schemas.ticket import (
+    TicketAssign,
+    TicketCreate,
+    TicketPriorityUpdate,
+    TicketRead,
+    TicketStatusUpdate,
+    TicketUpdate,
+)
 from app.services import ticket as ticket_service
 
 router = APIRouter(prefix="/tickets", tags=["Tickets"])
@@ -103,3 +111,39 @@ def assign_ticket(
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
         ) from exc
+
+
+@router.patch("/{ticket_id}/status", response_model=TicketRead)
+def update_ticket_status(
+    ticket_id: int,
+    payload: TicketStatusUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_staff),
+):
+    try:
+        return ticket_service.update_ticket_status(
+            db, ticket_id, payload.status, current_user
+        )
+    except ticket_service.TicketNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ticket_service.TicketStaffActionForbiddenError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except ticket_service.InvalidTicketStatusTransitionError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+
+@router.patch("/{ticket_id}/priority", response_model=TicketRead)
+def update_ticket_priority(
+    ticket_id: int,
+    payload: TicketPriorityUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_staff),
+):
+    try:
+        return ticket_service.update_ticket_priority(
+            db, ticket_id, payload.priority, current_user
+        )
+    except ticket_service.TicketNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ticket_service.TicketStaffActionForbiddenError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc

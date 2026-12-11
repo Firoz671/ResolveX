@@ -1,7 +1,9 @@
+from datetime import datetime, timezone
+
 from sqlalchemy import false, select
 from sqlalchemy.orm import Session
 
-from app.models.ticket import Ticket, TicketStatus
+from app.models.ticket import Ticket, TicketPriority, TicketStatus
 from app.models.ticket_category import TicketCategory
 from app.models.user import User, UserRole
 from app.schemas.ticket import TicketCreate, TicketUpdate
@@ -37,6 +39,30 @@ class AssignedAgentNotFoundError(TicketError):
 
 class InvalidAssignedAgentError(TicketError):
     """Raised when an assignment targets a user without the agent role."""
+
+
+class TicketStaffActionForbiddenError(TicketError):
+    """Raised when a non-staff user attempts a lifecycle or priority change."""
+
+
+class InvalidTicketStatusTransitionError(TicketError):
+    """Raised when a status change is not part of the ticket lifecycle."""
+
+
+# Valid lifecycle moves. Closed tickets are terminal.
+ALLOWED_STATUS_TRANSITIONS: dict[TicketStatus, frozenset[TicketStatus]] = {
+    TicketStatus.OPEN: frozenset({TicketStatus.IN_PROGRESS}),
+    TicketStatus.IN_PROGRESS: frozenset(
+        {TicketStatus.PENDING, TicketStatus.RESOLVED}
+    ),
+    TicketStatus.PENDING: frozenset(
+        {TicketStatus.IN_PROGRESS, TicketStatus.RESOLVED}
+    ),
+    TicketStatus.RESOLVED: frozenset(
+        {TicketStatus.CLOSED, TicketStatus.IN_PROGRESS}
+    ),
+    TicketStatus.CLOSED: frozenset(),
+}
 
 
 def _get_active_category(db: Session, category_id: int) -> TicketCategory:
@@ -77,6 +103,13 @@ def _get_accessible_ticket(db: Session, ticket_id: int, user: User) -> Ticket:
     if ticket is None:
         raise TicketNotFoundError("Ticket not found")
     return ticket
+
+
+def _require_staff(user: User) -> None:
+    if user.role not in (UserRole.ADMIN.value, UserRole.AGENT.value):
+        raise TicketStaffActionForbiddenError(
+            "Only administrators and agents can change ticket status or priority"
+        )
 
 
 def create_ticket(db: Session, customer: User, payload: TicketCreate) -> Ticket:
@@ -168,6 +201,49 @@ def update_ticket(
     if "description" in changes:
         ticket.description = changes["description"]
 
+    db.commit()
+    db.refresh(ticket)
+    return ticket
+
+
+def update_ticket_status(
+    db: Session, ticket_id: int, new_status: TicketStatus, user: User
+) -> Ticket:
+    _require_staff(user)
+    ticket = _get_accessible_ticket(db, ticket_id, user)
+
+    current_status = TicketStatus(ticket.status)
+    if new_status not in ALLOWED_STATUS_TRANSITIONS[current_status]:
+        raise InvalidTicketStatusTransitionError(
+            f"Cannot transition ticket from '{current_status.value}' "
+            f"to '{new_status.value}'"
+        )
+
+    now = datetime.now(timezone.utc)
+    if new_status == TicketStatus.RESOLVED:
+        ticket.resolved_at = now
+    elif new_status == TicketStatus.CLOSED:
+        ticket.closed_at = now
+    elif (
+        new_status == TicketStatus.IN_PROGRESS
+        and current_status == TicketStatus.RESOLVED
+    ):
+        ticket.resolved_at = None
+        ticket.closed_at = None
+
+    ticket.status = new_status.value
+    db.commit()
+    db.refresh(ticket)
+    return ticket
+
+
+def update_ticket_priority(
+    db: Session, ticket_id: int, new_priority: TicketPriority, user: User
+) -> Ticket:
+    _require_staff(user)
+    ticket = _get_accessible_ticket(db, ticket_id, user)
+
+    ticket.priority = new_priority.value
     db.commit()
     db.refresh(ticket)
     return ticket

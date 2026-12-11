@@ -2,6 +2,8 @@ from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.models.ticket import TicketPriority, TicketStatus
+
 
 class TicketCreate(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
@@ -36,6 +38,18 @@ class TicketAssign(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     assigned_agent_id: int | None = Field(..., gt=0)
+
+
+class TicketStatusUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    status: TicketStatus
+
+
+class TicketPriorityUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    priority: TicketPriority
 
 
 class TicketRead(BaseModel):
