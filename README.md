@@ -12,6 +12,11 @@ Helpdesk & Customer Support Management API.
 - User registration, login, profile and admin user listing
 - Pytest coverage for authentication
 
+## Phase 2
+- Ticket categories and tickets data model
+- Ticket creation, role-scoped listing and detail retrieval
+- Ticket content editing for customers (own open tickets) and admins
+
 ## Setup (Windows PowerShell)
 
 ```powershell
@@ -55,5 +60,9 @@ pytest -q
 - `GET /api/v1/auth/me`
 - `GET /api/v1/users` (Admin only)
 - `GET /api/v1/users/{user_id}` (Admin only)
+- `POST /api/v1/tickets` (Customer only)
+- `GET /api/v1/tickets?skip=0&limit=20` (Customers: own; Agents: assigned; Admins: all)
+- `GET /api/v1/tickets/{ticket_id}` (same visibility rules as listing)
+- `PATCH /api/v1/tickets/{ticket_id}` (Customers: own open tickets; Admins: any ticket)
 
 Public registration always creates a Customer. Admin and Agent accounts must be provisioned by an administrator; Phase 1 includes a CLI for the initial Admin.
