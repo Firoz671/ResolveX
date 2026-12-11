@@ -32,6 +32,12 @@ class TicketUpdate(BaseModel):
         return self
 
 
+class TicketAssign(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    assigned_agent_id: int | None = Field(..., gt=0)
+
+
 class TicketRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

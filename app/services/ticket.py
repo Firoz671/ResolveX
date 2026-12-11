@@ -31,6 +31,14 @@ class TicketNotEditableError(TicketError):
     """Raised when a ticket's current status does not allow a customer edit."""
 
 
+class AssignedAgentNotFoundError(TicketError):
+    """Raised when an assignment targets a user that does not exist."""
+
+
+class InvalidAssignedAgentError(TicketError):
+    """Raised when an assignment targets a user without the agent role."""
+
+
 def _get_active_category(db: Session, category_id: int) -> TicketCategory:
     category = db.get(TicketCategory, category_id)
     if category is None:
@@ -38,6 +46,15 @@ def _get_active_category(db: Session, category_id: int) -> TicketCategory:
     if not category.is_active:
         raise InactiveTicketCategoryError("Ticket category is inactive")
     return category
+
+
+def _get_assignable_agent(db: Session, agent_id: int) -> User:
+    agent = db.get(User, agent_id)
+    if agent is None:
+        raise AssignedAgentNotFoundError("Assigned agent not found")
+    if agent.role != UserRole.AGENT.value:
+        raise InvalidAssignedAgentError("Assigned agent must have the agent role")
+    return agent
 
 
 def _visibility_criterion(user: User):
@@ -93,6 +110,36 @@ def list_tickets(db: Session, user: User, skip: int, limit: int) -> list[Ticket]
 
 def get_ticket(db: Session, ticket_id: int, user: User) -> Ticket:
     return _get_accessible_ticket(db, ticket_id, user)
+
+
+def list_assigned_tickets(
+    db: Session, agent: User, skip: int, limit: int
+) -> list[Ticket]:
+    statement = (
+        select(Ticket)
+        .where(Ticket.assigned_agent_id == agent.id)
+        .order_by(Ticket.created_at.desc(), Ticket.id.desc())
+        .offset(skip)
+        .limit(limit)
+    )
+    return list(db.scalars(statement).all())
+
+
+def assign_ticket(
+    db: Session, ticket_id: int, assigned_agent_id: int | None
+) -> Ticket:
+    ticket = db.get(Ticket, ticket_id)
+    if ticket is None:
+        raise TicketNotFoundError("Ticket not found")
+
+    if assigned_agent_id is None:
+        ticket.assigned_agent = None
+    else:
+        ticket.assigned_agent = _get_assignable_agent(db, assigned_agent_id)
+
+    db.commit()
+    db.refresh(ticket)
+    return ticket
 
 
 def update_ticket(

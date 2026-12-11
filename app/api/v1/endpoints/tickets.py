@@ -1,9 +1,15 @@
 ﻿from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user, get_db, require_customer
+from app.api.deps import (
+    get_current_user,
+    get_db,
+    require_admin,
+    require_agent,
+    require_customer,
+)
 from app.models.user import User
-from app.schemas.ticket import TicketCreate, TicketRead, TicketUpdate
+from app.schemas.ticket import TicketAssign, TicketCreate, TicketRead, TicketUpdate
 from app.services import ticket as ticket_service
 
 router = APIRouter(prefix="/tickets", tags=["Tickets"])
@@ -33,6 +39,16 @@ def list_tickets(
     current_user: User = Depends(get_current_user),
 ):
     return ticket_service.list_tickets(db, current_user, skip, limit)
+
+
+@router.get("/assigned", response_model=list[TicketRead])
+def list_assigned_tickets(
+    skip: int = Query(default=0, ge=0),
+    limit: int = Query(default=20, ge=1, le=100),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_agent),
+):
+    return ticket_service.list_assigned_tickets(db, current_user, skip, limit)
 
 
 @router.get("/{ticket_id}", response_model=TicketRead)
@@ -65,6 +81,25 @@ def update_ticket(
     except ticket_service.TicketCategoryNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except ticket_service.InactiveTicketCategoryError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+        ) from exc
+
+
+@router.patch("/{ticket_id}/assign", response_model=TicketRead)
+def assign_ticket(
+    ticket_id: int,
+    payload: TicketAssign,
+    db: Session = Depends(get_db),
+    _: User = Depends(require_admin),
+):
+    try:
+        return ticket_service.assign_ticket(db, ticket_id, payload.assigned_agent_id)
+    except ticket_service.TicketNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ticket_service.AssignedAgentNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ticket_service.InvalidAssignedAgentError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
         ) from exc
