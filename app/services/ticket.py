@@ -1,12 +1,18 @@
-from datetime import datetime, timezone
+from datetime import datetime, time, timezone
 
-from sqlalchemy import false, select
+from sqlalchemy import case, false, or_, select
 from sqlalchemy.orm import Session
 
 from app.models.ticket import Ticket, TicketPriority, TicketStatus
 from app.models.ticket_category import TicketCategory
 from app.models.user import User, UserRole
-from app.schemas.ticket import TicketCreate, TicketUpdate
+from app.schemas.ticket import (
+    TicketCreate,
+    TicketListQuery,
+    TicketSortField,
+    TicketSortOrder,
+    TicketUpdate,
+)
 
 
 class TicketError(Exception):
@@ -43,6 +49,10 @@ class InvalidAssignedAgentError(TicketError):
 
 class TicketStaffActionForbiddenError(TicketError):
     """Raised when a non-staff user attempts a lifecycle or priority change."""
+
+
+class TicketFilterForbiddenError(TicketError):
+    """Raised when a role tries to use filters outside its visibility scope."""
 
 
 class InvalidTicketStatusTransitionError(TicketError):
@@ -93,6 +103,82 @@ def _visibility_criterion(user: User):
     return false()
 
 
+_PRIORITY_SORT_EXPRESSION = case(
+    (Ticket.priority == TicketPriority.URGENT.value, 4),
+    (Ticket.priority == TicketPriority.HIGH.value, 3),
+    (Ticket.priority == TicketPriority.MEDIUM.value, 2),
+    (Ticket.priority == TicketPriority.LOW.value, 1),
+    else_=0,
+)
+
+_SORT_EXPRESSIONS = {
+    TicketSortField.CREATED_AT: Ticket.created_at,
+    TicketSortField.UPDATED_AT: Ticket.updated_at,
+    TicketSortField.PRIORITY: _PRIORITY_SORT_EXPRESSION,
+}
+
+
+def _escape_like(value: str) -> str:
+    """Treat user search input as a literal substring, not a LIKE pattern."""
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _validate_filter_scope(filters: TicketListQuery, user: User) -> None:
+    """Reject identity filters that conflict with the caller's visibility scope."""
+    if (
+        user.role == UserRole.CUSTOMER.value
+        and filters.customer_id is not None
+        and filters.customer_id != user.id
+    ):
+        raise TicketFilterForbiddenError(
+            "Customers can only filter tickets by their own customer ID"
+        )
+    if (
+        user.role == UserRole.AGENT.value
+        and filters.assigned_agent_id is not None
+        and filters.assigned_agent_id != user.id
+    ):
+        raise TicketFilterForbiddenError(
+            "Agents can only filter tickets assigned to themselves"
+        )
+
+
+def _apply_ticket_filters(statement, filters: TicketListQuery):
+    if filters.search:
+        pattern = f"%{_escape_like(filters.search)}%"
+        statement = statement.where(
+            or_(
+                Ticket.ticket_number.ilike(pattern, escape="\\"),
+                Ticket.title.ilike(pattern, escape="\\"),
+                Ticket.description.ilike(pattern, escape="\\"),
+            )
+        )
+
+    if filters.status is not None:
+        statement = statement.where(Ticket.status == filters.status.value)
+    if filters.priority is not None:
+        statement = statement.where(Ticket.priority == filters.priority.value)
+    if filters.category_id is not None:
+        statement = statement.where(Ticket.category_id == filters.category_id)
+    if filters.assigned_agent_id is not None:
+        if filters.assigned_agent_id == 0:
+            statement = statement.where(Ticket.assigned_agent_id.is_(None))
+        else:
+            statement = statement.where(
+                Ticket.assigned_agent_id == filters.assigned_agent_id
+            )
+    if filters.customer_id is not None:
+        statement = statement.where(Ticket.customer_id == filters.customer_id)
+    if filters.date_from is not None:
+        start = datetime.combine(filters.date_from, time.min, tzinfo=timezone.utc)
+        statement = statement.where(Ticket.created_at >= start)
+    if filters.date_to is not None:
+        end = datetime.combine(filters.date_to, time.max, tzinfo=timezone.utc)
+        statement = statement.where(Ticket.created_at <= end)
+
+    return statement
+
+
 def _get_accessible_ticket(db: Session, ticket_id: int, user: User) -> Ticket:
     statement = select(Ticket).where(Ticket.id == ticket_id)
     criterion = _visibility_criterion(user)
@@ -127,17 +213,34 @@ def create_ticket(db: Session, customer: User, payload: TicketCreate) -> Ticket:
     return ticket
 
 
-def list_tickets(db: Session, user: User, skip: int, limit: int) -> list[Ticket]:
+def list_tickets(
+    db: Session,
+    user: User,
+    skip: int = 0,
+    limit: int = 20,
+    filters: TicketListQuery | None = None,
+) -> list[Ticket]:
+    query = filters if filters is not None else TicketListQuery(skip=skip, limit=limit)
+
     statement = select(Ticket)
     criterion = _visibility_criterion(user)
     if criterion is not None:
         statement = statement.where(criterion)
 
-    statement = (
-        statement.order_by(Ticket.created_at.desc(), Ticket.id.desc())
-        .offset(skip)
-        .limit(limit)
-    )
+    _validate_filter_scope(query, user)
+    statement = _apply_ticket_filters(statement, query)
+
+    sort_expression = _SORT_EXPRESSIONS[query.sort_by]
+    if query.sort_order is TicketSortOrder.ASC:
+        statement = statement.order_by(
+            sort_expression.asc(), Ticket.id.asc()
+        )
+    else:
+        statement = statement.order_by(
+            sort_expression.desc(), Ticket.id.desc()
+        )
+
+    statement = statement.offset(query.skip).limit(query.limit)
     return list(db.scalars(statement).all())
 
 

@@ -1,4 +1,6 @@
-﻿from fastapi import APIRouter, Depends, HTTPException, Query, status
+﻿from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import (
@@ -13,6 +15,7 @@ from app.models.user import User
 from app.schemas.ticket import (
     TicketAssign,
     TicketCreate,
+    TicketListQuery,
     TicketPriorityUpdate,
     TicketRead,
     TicketStatusUpdate,
@@ -41,12 +44,14 @@ def create_ticket(
 
 @router.get("", response_model=list[TicketRead])
 def list_tickets(
-    skip: int = Query(default=0, ge=0),
-    limit: int = Query(default=20, ge=1, le=100),
+    filters: Annotated[TicketListQuery, Query()],
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    return ticket_service.list_tickets(db, current_user, skip, limit)
+    try:
+        return ticket_service.list_tickets(db, current_user, filters=filters)
+    except ticket_service.TicketFilterForbiddenError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
 
 
 @router.get("/assigned", response_model=list[TicketRead])

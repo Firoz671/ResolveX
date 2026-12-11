@@ -20,6 +20,7 @@ Helpdesk & Customer Support Management API.
 - Agent-specific listing of assigned tickets
 - Ticket lifecycle status transitions for admins and assigned agents
 - Ticket priority management for admins and assigned agents
+- Role-scoped ticket search, filtering, sorting and pagination
 
 ## Setup (Windows PowerShell)
 
@@ -65,7 +66,13 @@ pytest -q
 - `GET /api/v1/users` (Admin only)
 - `GET /api/v1/users/{user_id}` (Admin only)
 - `POST /api/v1/tickets` (Customer only)
-- `GET /api/v1/tickets?skip=0&limit=20` (Customers: own; Agents: assigned; Admins: all)
+- `GET /api/v1/tickets` (Customers: own; Agents: assigned; Admins: all)
+  - Optional query parameters: `search`, `status`, `priority`, `category_id`, `assigned_agent_id`, `customer_id`, `date_from`, `date_to`, `sort_by`, `sort_order`, `skip`, `limit`
+  - `search` matches ticket number, title and description (case-insensitive)
+  - `date_from` and `date_to` are inclusive UTC dates
+  - `assigned_agent_id=0` returns unassigned tickets
+  - `sort_by` is one of `created_at`, `updated_at`, `priority`; `sort_order` is `asc` or `desc`
+  - Pagination defaults to `skip=0&limit=20`; maximum `limit` is 100
 - `GET /api/v1/tickets/assigned?skip=0&limit=20` (Agents only)
 - `GET /api/v1/tickets/{ticket_id}` (same visibility rules as listing)
 - `PATCH /api/v1/tickets/{ticket_id}` (Customers: own open tickets; Admins: any ticket)
