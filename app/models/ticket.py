@@ -1,7 +1,7 @@
 import enum
 import secrets
 from datetime import datetime, timezone
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 from sqlalchemy import (
     CheckConstraint,
@@ -17,6 +17,10 @@ from sqlalchemy.orm import Mapped, Session, mapped_column, relationship
 from app.db.base import Base
 from app.models.ticket_category import TicketCategory
 from app.models.user import User, UserRole
+
+if TYPE_CHECKING:
+    from app.models.ticket_internal_note import TicketInternalNote
+    from app.models.ticket_message import TicketMessage
 
 
 class TicketStatus(str, enum.Enum):
@@ -105,6 +109,18 @@ class Ticket(Base):
     )
     assigned_agent: Mapped[Optional["User"]] = relationship(
         back_populates="assigned_tickets", foreign_keys=[assigned_agent_id]
+    )
+    messages: Mapped[list["TicketMessage"]] = relationship(
+        back_populates="ticket",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        order_by="TicketMessage.created_at, TicketMessage.id",
+    )
+    internal_notes: Mapped[list["TicketInternalNote"]] = relationship(
+        back_populates="ticket",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        order_by="TicketInternalNote.created_at, TicketInternalNote.id",
     )
 
 

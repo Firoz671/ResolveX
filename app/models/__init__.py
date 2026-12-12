@@ -7,6 +7,8 @@ from app.models.ticket import (
     TicketStatus,
 )
 from app.models.ticket_category import TicketCategory
+from app.models.ticket_internal_note import TicketInternalNote
+from app.models.ticket_message import TicketMessage
 from app.models.user import User, UserRole
 
 __all__ = [
@@ -15,6 +17,8 @@ __all__ = [
     "Status",
     "Ticket",
     "TicketCategory",
+    "TicketInternalNote",
+    "TicketMessage",
     "TicketPriority",
     "TicketStatus",
     "User",

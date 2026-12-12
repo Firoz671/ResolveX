@@ -9,6 +9,8 @@ from app.db.base import Base
 
 if TYPE_CHECKING:
     from app.models.ticket import Ticket
+    from app.models.ticket_internal_note import TicketInternalNote
+    from app.models.ticket_message import TicketMessage
 
 
 class UserRole(str, enum.Enum):
@@ -43,5 +45,15 @@ class User(Base):
     assigned_tickets: Mapped[list["Ticket"]] = relationship(
         back_populates="assigned_agent",
         foreign_keys="Ticket.assigned_agent_id",
+        passive_deletes=True,
+    )
+    authored_messages: Mapped[list["TicketMessage"]] = relationship(
+        back_populates="author",
+        foreign_keys="TicketMessage.author_id",
+        passive_deletes=True,
+    )
+    authored_internal_notes: Mapped[list["TicketInternalNote"]] = relationship(
+        back_populates="author",
+        foreign_keys="TicketInternalNote.author_id",
         passive_deletes=True,
     )

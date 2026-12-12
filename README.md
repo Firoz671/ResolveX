@@ -24,6 +24,14 @@ SQLite, Alembic, JWT authentication and Argon2 password hashing.
 - Role-scoped ticket search, filtering, sorting and pagination
 - Comprehensive lifecycle, authorization, validation and regression tests
 
+## Phase 3
+- Ticket conversations with chronological, paginated messages
+- Role-scoped message access for customers, assigned agents and admins
+- Closed tickets remain readable but reject new messages
+- Minimal author information in message responses
+- Staff-only internal notes with a dedicated model and table
+- Internal notes are isolated from customer-facing message and ticket responses
+
 ## Roles and permissions
 
 | Capability | Customer | Agent | Admin |
@@ -34,6 +42,8 @@ SQLite, Alembic, JWT authentication and Argon2 password hashing.
 | Assign/reassign/unassign | No | No | Yes |
 | Change status | No | Assigned tickets | Any ticket |
 | Change priority | No | Assigned tickets | Any ticket |
+| Read/post messages | Own tickets | Assigned tickets | Any ticket |
+| Read/write internal notes | No | Assigned tickets | Any ticket |
 | List users | No | No | Yes |
 
 - Public registration always creates a **Customer** account.
@@ -119,10 +129,10 @@ The script prompts for name, email and password. Keep the admin credentials secu
 pytest -q
 ```
 
-The suite currently contains 218 tests covering authentication, role visibility,
+The suite currently contains 300 tests covering authentication, role visibility,
 creation, editing, assignment, lifecycle transitions, priority updates, search,
-filters, sorting, pagination, invalid input, database constraints and complete
-end-to-end workflows.
+filters, sorting, pagination, ticket conversations, internal notes, invalid
+input, database constraints and complete end-to-end workflows.
 
 Coverage reporting is not part of the default dependencies. If `pytest-cov` is
 installed in the environment, run:
@@ -244,16 +254,52 @@ UTC. Customer/agent details and credentials are not embedded in ticket responses
     visible to the Agent; **422** for a malformed priority value.
   - Priority changes preserve status, assignment and lifecycle timestamps,
     including on closed tickets.
+- `POST /api/v1/tickets/{ticket_id}/messages` — authenticated.
+  - Body: `body` (trimmed, 1-5000 characters); unknown fields are rejected
+    with **422**.
+  - The authenticated user is always recorded as the author.
+  - Customers may post on their own tickets, Agents on assigned tickets and
+    Admins on any ticket. Invisible tickets return **404**.
+  - Closed tickets return **409**; posting also refreshes the ticket's
+    `updated_at`.
+  - **201** with the message.
+- `GET /api/v1/tickets/{ticket_id}/messages?skip=0&limit=20` — authenticated.
+  - Uses the same ticket visibility rules as ticket detail.
+  - Returns messages oldest first, with `created_at` and ID as a stable
+    tie-breaker.
+  - Response messages contain `id`, `ticket_id`, `body`, `created_at` and a
+    minimal `author` object with `id`, `full_name` and `role`.
+  - **200** with a list (possibly empty); **404** for missing/invisible tickets;
+    **422** for invalid pagination.
+- `POST /api/v1/tickets/{ticket_id}/internal-notes` — Admins and Agents only.
+  - Body: `body` (trimmed, 1-5000 characters); unknown or server-owned fields
+    are rejected with **422**.
+  - Admins may write on any ticket; Agents only on tickets assigned to them.
+  - Notes are allowed on tickets in any status, including `resolved` and
+    `closed`, and never change the parent ticket's `updated_at`.
+  - Customers receive **403**; unassigned tickets and tickets assigned to
+    another Agent return **404**.
+  - **201** with the note.
+- `GET /api/v1/tickets/{ticket_id}/internal-notes?skip=0&limit=20` — Admins and
+  Agents only.
+  - Uses the same staff visibility rules as note creation.
+  - Returns notes oldest first, with `created_at` and ID as a stable tie-breaker.
+  - Response notes contain `id`, `ticket_id`, `body`, `created_at` and a minimal
+    `author` object with `id`, `full_name` and `role`.
+  - **200** with a list (possibly empty); **403** for Customers; **404** for
+    missing or invisible tickets; **422** for invalid pagination.
+  - Internal notes are never included in public message or ticket responses.
 
 ## Error status codes
 
 - **401 Unauthorized** — missing, malformed, invalid, expired or inactive-user
   token.
-- **403 Forbidden** — authenticated but the role or filter scope is not allowed.
-- **404 Not Found** — missing resource or a ticket outside the caller's
-  visibility scope.
-- **409 Conflict** — invalid ticket status transition, or a customer editing a
-  ticket that is no longer open.
+- **403 Forbidden** — authenticated but the role or filter scope is not allowed,
+  or a Customer attempts to access internal notes.
+- **404 Not Found** — missing resource, a ticket outside the caller's
+  visibility scope, or an internal note requested by an unassigned Agent.
+- **409 Conflict** — invalid ticket status transition, a customer editing a
+  ticket that is no longer open, or posting a message to a closed ticket.
 - **422 Unprocessable Content** — schema validation failure, invalid enum value,
   inactive category, or invalid assignment target.
 
@@ -266,5 +312,8 @@ UTC. Customer/agent details and credentials are not embedded in ticket responses
 - Keep `DEBUG=False` in production.
 - Ticket visibility is enforced in the service layer for listing, detail and all
   staff actions; agents cannot act on unassigned or another agent's tickets.
+- Internal notes are staff-only and enforced in both the route dependency and
+  the dedicated service; they are stored separately from public messages and
+  are never exposed through customer-facing ticket or message responses.
 - Search input is parameterised and LIKE wildcards are escaped; no raw SQL is
   built from user input.

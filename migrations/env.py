@@ -5,7 +5,13 @@ from sqlalchemy import engine_from_config, pool
 
 from app.core.config import settings
 from app.db.base import Base
-from app.models import Ticket, TicketCategory, User  # noqa: F401
+from app.models import (  # noqa: F401
+    Ticket,
+    TicketCategory,
+    TicketInternalNote,
+    TicketMessage,
+    User,
+)
 
 config = context.config
 if config.config_file_name is not None:
