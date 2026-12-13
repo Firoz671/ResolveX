@@ -4,11 +4,12 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.api.deps import get_db
+from app.api.deps import get_attachment_storage, get_db
 from app.db.base import Base
 from app.db.session import enable_sqlite_foreign_keys
 from app.main import app
 from app.models import User  # noqa: F401
+from app.services.attachment_storage import AttachmentStorage
 
 TEST_DATABASE_URL = "sqlite://"
 
@@ -24,7 +25,12 @@ TestingSessionLocal = sessionmaker(
 
 
 @pytest.fixture()
-def client():
+def attachment_storage(tmp_path):
+    return AttachmentStorage(tmp_path / "attachments")
+
+
+@pytest.fixture()
+def client(attachment_storage):
     Base.metadata.create_all(bind=test_engine)
 
     def override_get_db():
@@ -35,6 +41,7 @@ def client():
             db.close()
 
     app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[get_attachment_storage] = lambda: attachment_storage
     with TestClient(app) as test_client:
         yield test_client
 

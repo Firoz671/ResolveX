@@ -4,6 +4,7 @@ from sqlalchemy import case, false, or_, select
 from sqlalchemy.orm import Session
 
 from app.models.ticket import Ticket, TicketPriority, TicketStatus
+from app.models.ticket_activity import TicketActivityEventType
 from app.models.ticket_category import TicketCategory
 from app.models.user import User, UserRole
 from app.schemas.ticket import (
@@ -13,6 +14,7 @@ from app.schemas.ticket import (
     TicketSortOrder,
     TicketUpdate,
 )
+from app.services import ticket_activity as ticket_activity_service
 
 
 class TicketError(Exception):
@@ -202,15 +204,31 @@ def _require_staff(user: User) -> None:
 
 def create_ticket(db: Session, customer: User, payload: TicketCreate) -> Ticket:
     category = _get_active_category(db, payload.category_id)
+    now = datetime.now(timezone.utc)
 
     ticket = Ticket(
         title=payload.title,
         description=payload.description,
         customer_id=customer.id,
         category_id=category.id,
+        created_at=now,
+        updated_at=now,
     )
-    db.add(ticket)
-    db.commit()
+    try:
+        db.add(ticket)
+        db.flush()
+        ticket_activity_service.record_activity(
+            db,
+            ticket_id=ticket.id,
+            actor=customer,
+            event_type=TicketActivityEventType.TICKET_CREATED,
+            details={"category_id": category.id},
+            created_at=now,
+        )
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
     db.refresh(ticket)
     return ticket
 
@@ -264,18 +282,45 @@ def list_assigned_tickets(
 
 
 def assign_ticket(
-    db: Session, ticket_id: int, assigned_agent_id: int | None
+    db: Session,
+    ticket_id: int,
+    assigned_agent_id: int | None,
+    actor: User,
 ) -> Ticket:
     ticket = db.get(Ticket, ticket_id)
     if ticket is None:
         raise TicketNotFoundError("Ticket not found")
 
+    previous_agent_id = ticket.assigned_agent_id
     if assigned_agent_id is None:
-        ticket.assigned_agent = None
+        assigned_agent = None
     else:
-        ticket.assigned_agent = _get_assignable_agent(db, assigned_agent_id)
+        assigned_agent = _get_assignable_agent(db, assigned_agent_id)
 
-    db.commit()
+    if previous_agent_id == assigned_agent_id:
+        db.commit()
+        db.refresh(ticket)
+        return ticket
+
+    now = datetime.now(timezone.utc)
+    try:
+        ticket.assigned_agent = assigned_agent
+        ticket.updated_at = now
+        ticket_activity_service.record_activity(
+            db,
+            ticket_id=ticket.id,
+            actor=actor,
+            event_type=TicketActivityEventType.ASSIGNMENT_CHANGED,
+            details={
+                "from_agent_id": previous_agent_id,
+                "to_agent_id": assigned_agent_id,
+            },
+            created_at=now,
+        )
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
     db.refresh(ticket)
     return ticket
 
@@ -336,8 +381,23 @@ def update_ticket_status(
         ticket.resolved_at = None
         ticket.closed_at = None
 
-    ticket.status = new_status.value
-    db.commit()
+    try:
+        ticket.status = new_status.value
+        ticket_activity_service.record_activity(
+            db,
+            ticket_id=ticket.id,
+            actor=user,
+            event_type=TicketActivityEventType.STATUS_CHANGED,
+            details={
+                "from_status": current_status.value,
+                "to_status": new_status.value,
+            },
+            created_at=now,
+        )
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
     db.refresh(ticket)
     return ticket
 
@@ -348,7 +408,30 @@ def update_ticket_priority(
     _require_staff(user)
     ticket = _get_accessible_ticket(db, ticket_id, user)
 
-    ticket.priority = new_priority.value
-    db.commit()
+    previous_priority = ticket.priority
+    if previous_priority == new_priority.value:
+        db.commit()
+        db.refresh(ticket)
+        return ticket
+
+    now = datetime.now(timezone.utc)
+    try:
+        ticket.priority = new_priority.value
+        ticket.updated_at = now
+        ticket_activity_service.record_activity(
+            db,
+            ticket_id=ticket.id,
+            actor=user,
+            event_type=TicketActivityEventType.PRIORITY_CHANGED,
+            details={
+                "from_priority": previous_priority,
+                "to_priority": new_priority.value,
+            },
+            created_at=now,
+        )
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
     db.refresh(ticket)
     return ticket

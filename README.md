@@ -31,6 +31,14 @@ SQLite, Alembic, JWT authentication and Argon2 password hashing.
 - Minimal author information in message responses
 - Staff-only internal notes with a dedicated model and table
 - Internal notes are isolated from customer-facing message and ticket responses
+- Public ticket attachments and staff-only internal-note attachments
+- Private local attachment storage with separate `public/` and `internal/`
+  prefixes, server-generated UUID keys and SHA-256 checksums
+- Signature-based content validation, filename sanitization and a 10 MiB limit
+- Attachment downloads are served as private, non-cacheable attachments with
+  `X-Content-Type-Options: nosniff`
+- Append-only ticket activity timeline with public/internal event visibility,
+  minimal ID-only metadata and staff actor masking for customers
 
 ## Roles and permissions
 
@@ -44,6 +52,13 @@ SQLite, Alembic, JWT authentication and Argon2 password hashing.
 | Change priority | No | Assigned tickets | Any ticket |
 | Read/post messages | Own tickets | Assigned tickets | Any ticket |
 | Read/write internal notes | No | Assigned tickets | Any ticket |
+| Read/list public attachments | Own tickets | Assigned tickets | Any ticket |
+| Upload public attachments | Own non-closed tickets | Assigned non-closed tickets | Any non-closed ticket |
+| Delete public attachments | Own uploads (not closed) | Own uploads (not closed) | Any (not closed) |
+| Read internal-note attachments | No | Assigned tickets | Any ticket |
+| Upload internal-note attachments | No | Assigned tickets | Any ticket |
+| Delete internal-note attachments | No | Own uploads only | Any (not closed) |
+| Read activity timeline | Own tickets (public events) | Assigned tickets (all events) | Any ticket (all events) |
 | List users | No | No | Yes |
 
 - Public registration always creates a **Customer** account.
@@ -102,6 +117,19 @@ python -c "import secrets; print(secrets.token_urlsafe(48))"
 Put the generated value in `SECRET_KEY` inside `.env`. Do not commit `.env`.
 For production, set `DEBUG=False`.
 
+Attachment settings:
+
+```dotenv
+# Private path outside app/ and any static mount.
+ATTACHMENT_STORAGE_DIR=./storage/attachments
+# Maximum upload size; the hard upper bound is 10 MiB (10485760 bytes).
+ATTACHMENT_MAX_SIZE_BYTES=10485760
+```
+
+The storage directory is ignored by Git. Keep it outside any web server static
+root. For production, use a dedicated private volume or object storage rather
+than a directory served directly by the application.
+
 Run migrations and start the API:
 
 ```powershell
@@ -129,10 +157,11 @@ The script prompts for name, email and password. Keep the admin credentials secu
 pytest -q
 ```
 
-The suite currently contains 300 tests covering authentication, role visibility,
+The suite currently contains 382 tests covering authentication, role visibility,
 creation, editing, assignment, lifecycle transitions, priority updates, search,
-filters, sorting, pagination, ticket conversations, internal notes, invalid
-input, database constraints and complete end-to-end workflows.
+filters, sorting, pagination, ticket conversations, internal notes, attachments,
+activity timeline, invalid input, database constraints and complete end-to-end
+workflows.
 
 Coverage reporting is not part of the default dependencies. If `pytest-cov` is
 installed in the environment, run:
@@ -290,6 +319,126 @@ UTC. Customer/agent details and credentials are not embedded in ticket responses
     missing or invisible tickets; **422** for invalid pagination.
   - Internal notes are never included in public message or ticket responses.
 
+### Ticket activity timeline
+
+Activity responses contain `id`, `ticket_id`, `event_type`, `visibility`,
+`actor`, `details`, `is_backfilled` and `created_at`. Metadata contains only
+allowlisted IDs and enum values; message bodies, note text, attachment
+filenames, storage keys, paths, checksums and credentials are never stored in
+activity records.
+
+- `GET /api/v1/tickets/{ticket_id}/activity?skip=0&limit=20` — authenticated.
+  - Uses the same ticket visibility rules as ticket detail: Customers see their
+    own tickets, Agents see assigned tickets and Admins see any ticket.
+  - Inaccessible or missing tickets return **404**; activity is read-only and
+    has no create, update or delete endpoints.
+  - Returns events oldest first using `(created_at, id)` as a stable
+    tie-breaker. `skip` defaults to `0`; `limit` defaults to `20` and is capped
+    at `100`.
+  - Customers receive only `public` events. Agents and Admins receive all
+    events on visible tickets.
+  - Customer-visible lifecycle events performed by staff display the actor as
+    `{"id": null, "full_name": "Support team", "role": "<staff role>"}`.
+  - Internal-note and internal-attachment events, together with assignment
+    history, are `internal` and are filtered at the database-query level before
+    pagination for Customers.
+  - **200** with a list (possibly empty); **401** for unauthenticated or
+    inactive users; **404** for missing/invisible tickets; **422** for invalid
+    pagination.
+
+Activity event types are `ticket_created`, `status_changed`,
+`priority_changed`, `assignment_changed`, `public_message_created`,
+`internal_note_created`, `public_attachment_uploaded`,
+`public_attachment_deleted`, `internal_attachment_uploaded` and
+`internal_attachment_deleted`. Failed and no-op operations do not create
+events. Activity is created in the same database transaction as the operation
+it records; activity insertion failure rolls the operation back.
+
+The activity table is not backfilled. Historical tickets created before this
+feature was deployed do not have a complete timeline; activity starts at
+deployment.
+
+### Public ticket attachments
+
+Public attachment responses contain `id`, `ticket_id`, `message_id`,
+`original_filename`, `content_type`, `size_bytes`, `created_at` and a minimal
+`uploaded_by` object (`id`, `full_name`, `role`). Storage keys and filesystem
+paths are never returned.
+
+- `POST /api/v1/tickets/{ticket_id}/attachments` — authenticated.
+  - `multipart/form-data` field `file`; optional form field `message_id` to link
+    the attachment to a public message on the same ticket.
+  - Uses normal ticket visibility: Customers on their own tickets, Agents on
+    assigned tickets, Admins on any ticket.
+  - Public uploads are rejected with **409** on closed tickets and refresh the
+    ticket's `updated_at`.
+  - **201** with metadata.
+- `GET /api/v1/tickets/{ticket_id}/attachments?skip=0&limit=20` — authenticated.
+  - Lists public attachments oldest first. Optional `message_id` filters to one
+    public message.
+  - **200** with a list; **404** for missing/invisible tickets; **422** for
+    invalid pagination.
+- `GET /api/v1/tickets/{ticket_id}/attachments/{attachment_id}/download` —
+  authenticated.
+  - **200** streams the file as `Content-Disposition: attachment` with
+    `X-Content-Type-Options: nosniff`, `Cache-Control: private, no-store` and a
+    restrictive content security policy.
+  - **404** for a missing attachment, an attachment linked to another ticket, or
+    an inaccessible ticket. Downloads remain available after a ticket is closed.
+- `DELETE /api/v1/tickets/{ticket_id}/attachments/{attachment_id}` — uploader or
+  Admin.
+  - **204** on success; **403** for a different non-admin uploader; **409** on a
+    closed ticket; **404** for a missing/mismatched attachment or ticket.
+
+### Internal-note attachments
+
+Internal-note attachment responses contain `id`, `internal_note_id`,
+`original_filename`, `content_type`, `size_bytes`, `created_at` and a minimal
+`uploaded_by` object. They are stored separately from public attachments and
+are never listed or downloaded through public attachment endpoints.
+
+- `POST /api/v1/tickets/{ticket_id}/internal-notes/{note_id}/attachments` —
+  Admins and Agents only.
+  - `multipart/form-data` field `file`.
+  - Admins may upload on any ticket; Agents only on assigned tickets. The note
+    must belong to the ticket.
+  - Internal uploads are allowed on closed tickets and never change the parent
+    ticket's `updated_at`.
+  - **201** with metadata; **403** for Customers; **404** for invisible tickets,
+    mismatched notes, or unassigned Agents.
+- `GET /api/v1/tickets/{ticket_id}/internal-notes/{note_id}/attachments` —
+  Admins and Agents only.
+  - **200** with a list; **403** for Customers; **404** for invisible tickets or
+    mismatched notes.
+- `GET /api/v1/tickets/{ticket_id}/internal-notes/{note_id}/attachments/{attachment_id}/download`
+  — Admins and Agents only.
+  - Uses the same private download headers as public attachments.
+  - **403** for Customers; **404** for invisible tickets or mismatched notes.
+- `DELETE /api/v1/tickets/{ticket_id}/internal-notes/{note_id}/attachments/{attachment_id}`
+  — uploader or Admin.
+  - **204** on success; **403** for other staff; **409** on a closed ticket;
+    **404** for invisible tickets or mismatched notes.
+
+### Attachment validation and limits
+
+- Maximum size: **10 MiB**, enforced while reading the upload stream.
+- Zero-byte uploads are rejected.
+- Allowed extensions: `.pdf`, `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.txt`,
+  `.csv`, `.docx`, `.xlsx`.
+- Content type is detected from file signatures and Office archive structure;
+  the client `Content-Type` and filename are never trusted for type decisions.
+- TXT and CSV uploads must be UTF-8 text without binary control characters.
+- Executables, HTML, SVG/XML, archives, macro-enabled Office formats and
+  extension/content mismatches are rejected with **415**.
+- Uploads are written to a temporary file, validated, then atomically moved to
+  private storage under `public/` or `internal/`. Files are stored by
+  server-generated UUID keys and hashed with SHA-256.
+- Filenames are sanitized against path traversal, control characters, CRLF,
+  bidi characters, invalid display characters and header injection.
+- Deletion removes database metadata first and the stored file after the
+  transaction commits. If physical cleanup fails, the failure is logged and the
+  orphaned file is never referenced or served again.
+
 ## Error status codes
 
 - **401 Unauthorized** — missing, malformed, invalid, expired or inactive-user
@@ -299,9 +448,14 @@ UTC. Customer/agent details and credentials are not embedded in ticket responses
 - **404 Not Found** — missing resource, a ticket outside the caller's
   visibility scope, or an internal note requested by an unassigned Agent.
 - **409 Conflict** — invalid ticket status transition, a customer editing a
-  ticket that is no longer open, or posting a message to a closed ticket.
+  ticket that is no longer open, posting a message to a closed ticket,
+  uploading/deleting a public attachment on a closed ticket, or deleting an
+  internal-note attachment on a closed ticket.
+- **413 Content Too Large** — attachment exceeds the configured maximum size.
+- **415 Unsupported Media Type** — unsupported, mismatched or unsafe attachment
+  content.
 - **422 Unprocessable Content** — schema validation failure, invalid enum value,
-  inactive category, or invalid assignment target.
+  inactive category, invalid assignment target, or an empty attachment.
 
 ## Security notes
 
@@ -315,5 +469,8 @@ UTC. Customer/agent details and credentials are not embedded in ticket responses
 - Internal notes are staff-only and enforced in both the route dependency and
   the dedicated service; they are stored separately from public messages and
   are never exposed through customer-facing ticket or message responses.
+- Activity metadata stores only allowlisted IDs and enum values. Internal
+  activity is filtered for Customers at the query level, and staff actor names
+  are masked as `Support team` in customer-facing activity responses.
 - Search input is parameterised and LIKE wildcards are escaped; no raw SQL is
   built from user input.

@@ -1,5 +1,6 @@
 from functools import lru_cache
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -11,6 +12,10 @@ class Settings(BaseSettings):
     secret_key: str
     algorithm: str = "HS256"
     access_token_expire_minutes: int = 30
+    attachment_storage_dir: str = "./storage/attachments"
+    attachment_max_size_bytes: int = Field(
+        default=10 * 1024 * 1024, gt=0, le=10 * 1024 * 1024
+    )
 
     model_config = SettingsConfigDict(
         env_file=".env",

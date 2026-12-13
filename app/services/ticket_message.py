@@ -4,10 +4,12 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from app.models.ticket import TicketStatus
+from app.models.ticket_activity import TicketActivityEventType
 from app.models.ticket_message import TicketMessage
 from app.models.user import User
 from app.schemas.ticket_message import TicketMessageCreate
 from app.services import ticket as ticket_service
+from app.services import ticket_activity as ticket_activity_service
 
 
 class TicketMessageError(Exception):
@@ -31,14 +33,28 @@ def create_message(
             "Closed tickets cannot receive new messages"
         )
 
+    now = datetime.now(timezone.utc)
     message = TicketMessage(
         ticket_id=ticket.id,
         author_id=author.id,
         body=payload.body,
     )
-    db.add(message)
-    ticket.updated_at = datetime.now(timezone.utc)
-    db.commit()
+    try:
+        db.add(message)
+        ticket.updated_at = now
+        db.flush()
+        ticket_activity_service.record_activity(
+            db,
+            ticket_id=ticket.id,
+            actor=author,
+            event_type=TicketActivityEventType.PUBLIC_MESSAGE_CREATED,
+            details={"message_id": message.id},
+            created_at=now,
+        )
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
     db.refresh(message)
     return message
 

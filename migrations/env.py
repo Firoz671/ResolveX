@@ -7,8 +7,11 @@ from app.core.config import settings
 from app.db.base import Base
 from app.models import (  # noqa: F401
     Ticket,
+    TicketActivity,
+    TicketAttachment,
     TicketCategory,
     TicketInternalNote,
+    TicketInternalNoteAttachment,
     TicketMessage,
     User,
 )

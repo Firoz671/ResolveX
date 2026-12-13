@@ -8,6 +8,9 @@ from app.db.base import Base
 
 if TYPE_CHECKING:
     from app.models.ticket import Ticket
+    from app.models.ticket_internal_note_attachment import (
+        TicketInternalNoteAttachment,
+    )
     from app.models.user import User
 
 
@@ -44,4 +47,13 @@ class TicketInternalNote(Base):
     ticket: Mapped["Ticket"] = relationship(back_populates="internal_notes")
     author: Mapped["User"] = relationship(
         back_populates="authored_internal_notes", foreign_keys=[author_id]
+    )
+    attachments: Mapped[list["TicketInternalNoteAttachment"]] = relationship(
+        back_populates="internal_note",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        order_by=(
+            "TicketInternalNoteAttachment.created_at, "
+            "TicketInternalNoteAttachment.id"
+        ),
     )

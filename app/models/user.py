@@ -9,7 +9,12 @@ from app.db.base import Base
 
 if TYPE_CHECKING:
     from app.models.ticket import Ticket
+    from app.models.ticket_activity import TicketActivity
+    from app.models.ticket_attachment import TicketAttachment
     from app.models.ticket_internal_note import TicketInternalNote
+    from app.models.ticket_internal_note_attachment import (
+        TicketInternalNoteAttachment,
+    )
     from app.models.ticket_message import TicketMessage
 
 
@@ -55,5 +60,22 @@ class User(Base):
     authored_internal_notes: Mapped[list["TicketInternalNote"]] = relationship(
         back_populates="author",
         foreign_keys="TicketInternalNote.author_id",
+        passive_deletes=True,
+    )
+    uploaded_ticket_attachments: Mapped[list["TicketAttachment"]] = relationship(
+        back_populates="uploaded_by",
+        foreign_keys="TicketAttachment.uploaded_by_id",
+        passive_deletes=True,
+    )
+    uploaded_internal_note_attachments: Mapped[
+        list["TicketInternalNoteAttachment"]
+    ] = relationship(
+        back_populates="uploaded_by",
+        foreign_keys="TicketInternalNoteAttachment.uploaded_by_id",
+        passive_deletes=True,
+    )
+    authored_activities: Mapped[list["TicketActivity"]] = relationship(
+        back_populates="actor",
+        foreign_keys="TicketActivity.actor_id",
         passive_deletes=True,
     )

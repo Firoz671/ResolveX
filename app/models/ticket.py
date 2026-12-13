@@ -19,6 +19,8 @@ from app.models.ticket_category import TicketCategory
 from app.models.user import User, UserRole
 
 if TYPE_CHECKING:
+    from app.models.ticket_activity import TicketActivity
+    from app.models.ticket_attachment import TicketAttachment
     from app.models.ticket_internal_note import TicketInternalNote
     from app.models.ticket_message import TicketMessage
 
@@ -121,6 +123,18 @@ class Ticket(Base):
         cascade="all, delete-orphan",
         passive_deletes=True,
         order_by="TicketInternalNote.created_at, TicketInternalNote.id",
+    )
+    attachments: Mapped[list["TicketAttachment"]] = relationship(
+        back_populates="ticket",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        order_by="TicketAttachment.created_at, TicketAttachment.id",
+    )
+    activities: Mapped[list["TicketActivity"]] = relationship(
+        back_populates="ticket",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        order_by="TicketActivity.created_at, TicketActivity.id",
     )
 
 

@@ -2,9 +2,11 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from app.models.ticket import Ticket
+from app.models.ticket_activity import TicketActivityEventType
 from app.models.ticket_internal_note import TicketInternalNote
 from app.models.user import User, UserRole
 from app.schemas.ticket_internal_note import TicketInternalNoteCreate
+from app.services import ticket_activity as ticket_activity_service
 
 
 class TicketInternalNoteError(Exception):
@@ -23,7 +25,7 @@ class TicketInternalNoteTicketNotFoundError(TicketInternalNoteError):
     """Raised when a ticket is missing or invisible to the current agent."""
 
 
-def _get_staff_ticket(db: Session, ticket_id: int, user: User) -> Ticket:
+def get_staff_ticket(db: Session, ticket_id: int, user: User) -> Ticket:
     """Resolve a ticket for a staff member without exposing foreign tickets."""
     if not user.is_active:
         raise TicketInternalNoteInactiveUserError(
@@ -44,6 +46,11 @@ def _get_staff_ticket(db: Session, ticket_id: int, user: User) -> Ticket:
     return ticket
 
 
+def _get_staff_ticket(db: Session, ticket_id: int, user: User) -> Ticket:
+    """Backward-compatible private alias for staff ticket resolution."""
+    return get_staff_ticket(db, ticket_id, user)
+
+
 def create_internal_note(
     db: Session,
     ticket_id: int,
@@ -57,8 +64,20 @@ def create_internal_note(
         author_id=author.id,
         body=payload.body,
     )
-    db.add(note)
-    db.commit()
+    try:
+        db.add(note)
+        db.flush()
+        ticket_activity_service.record_activity(
+            db,
+            ticket_id=ticket.id,
+            actor=author,
+            event_type=TicketActivityEventType.INTERNAL_NOTE_CREATED,
+            details={"internal_note_id": note.id},
+        )
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
     db.refresh(note)
     return note
 
