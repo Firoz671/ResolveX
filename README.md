@@ -42,6 +42,16 @@ SQLite, Alembic, JWT authentication and Argon2 password hashing.
 - In-app ticket notifications for customers, agents and admins, created in the
   same transaction as ticket events and scoped to current ticket visibility
 
+## Phase 4
+- Five read-only dashboard endpoints for overview, trends, distribution, agent
+  performance and customer insights
+- Role-scoped aggregate SQL that reuses ticket visibility before grouping
+- Inclusive UTC date filters, zero-filled daily/ISO-week trend buckets and a
+  366-day trend limit
+- Aggregate-only customer insights with no customer identities
+- Public-message activity counts that exclude internal notes
+- No new database migration, cache, worker, export or frontend
+
 ## Roles and permissions
 
 | Capability | Customer | Agent | Admin |
@@ -62,6 +72,9 @@ SQLite, Alembic, JWT authentication and Argon2 password hashing.
 | Delete internal-note attachments | No | Own uploads only | Any (not closed) |
 | Read activity timeline | Own tickets (public events) | Assigned tickets (all events) | Any ticket (all events) |
 | Read/mark own notifications | Own inbox | Own inbox | Own inbox |
+| View dashboard overview/trends/distribution | Own tickets | Assigned tickets | All tickets |
+| View agent performance | No | Self only | All agents |
+| View customer insights | No | No | Yes |
 | List users | No | No | Yes |
 
 - Public registration always creates a **Customer** account.
@@ -160,11 +173,11 @@ The script prompts for name, email and password. Keep the admin credentials secu
 pytest -q
 ```
 
-The suite currently contains 382 tests covering authentication, role visibility,
+The suite currently contains 464 tests covering authentication, role visibility,
 creation, editing, assignment, lifecycle transitions, priority updates, search,
 filters, sorting, pagination, ticket conversations, internal notes, attachments,
-activity timeline, invalid input, database constraints and complete end-to-end
-workflows.
+activity timeline, dashboard aggregates and metrics, invalid input, database
+constraints and complete end-to-end workflows.
 
 Coverage reporting is not part of the default dependencies. If `pytest-cov` is
 installed in the environment, run:
@@ -428,6 +441,88 @@ attachments do not create notifications.
 - There is no notification creation, content update, deletion, mark-unread or
   cross-user inbox endpoint.
 
+### Dashboard
+
+All dashboard endpoints are read-only, require a valid bearer token and return
+aggregate data only. They never return ticket descriptions, message bodies,
+attachment metadata, internal-note text or customer identities. Agent performance
+exposes only `agent_id`, `full_name` and `is_active`; customer insights expose no
+customer names, emails or IDs.
+
+Ticket metrics count tickets whose `created_at` falls in the inclusive UTC date
+range. If `date_from` and `date_to` are omitted, the overview, distribution,
+agent and customer endpoints use all time. `date_to` earlier than `date_from`
+returns **422**. Invalid dates return **422**.
+
+- `GET /api/v1/dashboard/overview` — Admins, Agents and Customers.
+  - Optional `date_from`, `date_to`.
+  - Returns `period`, current status counts, total tickets, assigned/unassigned
+    workload counts, `average_resolution_seconds` and
+    `resolved_tickets_measured`.
+  - `unassigned_active_tickets` counts only `open`, `in_progress` and `pending`.
+  - `average_resolution_seconds` uses `resolved_at - created_at` for measurable
+    resolved/closed tickets, ignores negative durations and is `null` when no
+    ticket is measurable.
+  - Visibility follows the normal ticket matrix: Customers see their own
+    tickets, Agents see assigned tickets and Admins see all tickets.
+- `GET /api/v1/dashboard/trends` — Admins, Agents and Customers.
+  - Optional `date_from`, `date_to`; `interval` is `day` (default) or `week`.
+  - Defaults to the last 30 UTC calendar days. If only `date_to` is supplied,
+    `date_from` is 29 days earlier; if only `date_from` is supplied, `date_to`
+    is today in UTC.
+  - Returns zero-filled, ordered `points` with `period_start`, `period_end`,
+    `tickets_created` and `tickets_resolved`.
+  - `tickets_created` is counted by `created_at`; `tickets_resolved` is counted
+    by the current `resolved_at`, so a ticket created earlier may appear in a
+    later resolution bucket.
+  - Weekly buckets use ISO weeks, Monday through Sunday, with partial first and
+    last buckets clipped to the requested range.
+  - Ranges longer than **366 days** return **422**.
+- `GET /api/v1/dashboard/distribution` — Admins, Agents and Customers.
+  - Optional `date_from`, `date_to`.
+  - Returns current status, priority and category distributions for the period's
+    ticket cohort.
+  - Every status and priority value is returned, and every category is returned,
+    including zero-count rows, with deterministic ordering.
+  - Visibility is applied before grouping.
+- `GET /api/v1/dashboard/agents` — Admins and Agents.
+  - Optional `date_from`, `date_to`, `agent_id`, `skip` and `limit`.
+  - Admins see all agents, including inactive and zero-ticket agents; Agents see
+    only their own row. An Agent requesting another `agent_id` receives **403**.
+  - `skip` defaults to `0`; `limit` defaults to `20` and is capped at `100`.
+  - Counts are for tickets created in the period that are currently assigned to
+    the agent. `resolved_tickets` means the assigned ticket has `resolved_at`
+    set; it is not proof that the agent performed the resolution.
+  - `active_assigned_tickets` covers `open`, `in_progress` and `pending`.
+  - Default ordering is `assigned_tickets` descending, then `agent_id` ascending.
+- `GET /api/v1/dashboard/customers` — **Admin only**; Agents and Customers
+  receive **403**.
+  - Optional `date_from`, `date_to`.
+  - Returns customer snapshot counts, new customers by `users.created_at`, ticket
+    and repeat-customer counts for the period, customers with active period
+    tickets, average tickets per customer and public-message counts split by
+    author role.
+  - `total_customers` includes inactive customers; `active_customers` is the
+    active snapshot.
+  - `repeat_customers` means at least two period tickets, not all-time returning
+    customers. `average_tickets_per_customer` is `null` when no customer has a
+    period ticket.
+  - Public-message counts use `ticket_messages.created_at` in the period, include
+    Customer and staff messages, and exclude internal notes.
+  - No customer names, emails, IDs, ticket content, message bodies or internal
+    notes are returned.
+
+Dashboard data limitations:
+
+- Status, priority and category distributions are current snapshots, not the
+  values at ticket creation.
+- Resolution time is available only for currently resolved/closed tickets.
+  Reopening clears `resolved_at`, so only the latest resolution is measured.
+- Agent counts reflect current assignment, not assignment history or resolver
+  identity.
+- Activity and notification tables are not backfilled and are not used for
+  historical dashboard KPIs.
+
 ### Public ticket attachments
 
 Public attachment responses contain `id`, `ticket_id`, `message_id`,
@@ -514,7 +609,8 @@ are never listed or downloaded through public attachment endpoints.
 - **401 Unauthorized** — missing, malformed, invalid, expired or inactive-user
   token.
 - **403 Forbidden** — authenticated but the role or filter scope is not allowed,
-  or a Customer attempts to access internal notes.
+  a Customer attempts to access internal notes, an Agent requests another
+  agent's dashboard row, or a non-admin requests customer insights.
 - **404 Not Found** — missing resource, a ticket outside the caller's
   visibility scope, an internal note requested by an unassigned Agent, or a
   notification that is missing, owned by another user, or no longer visible.
@@ -526,7 +622,8 @@ are never listed or downloaded through public attachment endpoints.
 - **415 Unsupported Media Type** — unsupported, mismatched or unsafe attachment
   content.
 - **422 Unprocessable Content** — schema validation failure, invalid enum value,
-  inactive category, invalid assignment target, or an empty attachment.
+  inactive category, invalid assignment target, invalid dashboard date range or
+  a trend range longer than 366 days, or an empty attachment.
 
 ## Security notes
 
@@ -551,5 +648,8 @@ are never listed or downloaded through public attachment endpoints.
 - Notification responses expose only ticket identity, event type, masked or
   permitted actor identity and read state. Message bodies, note text,
   attachment metadata and internal activity details are never returned.
+- Dashboard aggregates apply ticket visibility and date filters inside the SQL
+  query before grouping. Customer insights are admin-only and identity-free;
+  agent performance exposes only the approved minimal identity fields.
 - Search input is parameterised and LIKE wildcards are escaped; no raw SQL is
   built from user input.
