@@ -18,6 +18,7 @@ from app.db.base import Base
 
 if TYPE_CHECKING:
     from app.models.ticket import Ticket
+    from app.models.ticket_notification import TicketNotification
     from app.models.user import User
 
 
@@ -86,4 +87,9 @@ class TicketActivity(Base):
     ticket: Mapped["Ticket"] = relationship(back_populates="activities")
     actor: Mapped["User"] = relationship(
         back_populates="authored_activities", foreign_keys=[actor_id]
+    )
+    notifications: Mapped[list["TicketNotification"]] = relationship(
+        back_populates="activity",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
     )

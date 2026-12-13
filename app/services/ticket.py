@@ -15,6 +15,7 @@ from app.schemas.ticket import (
     TicketUpdate,
 )
 from app.services import ticket_activity as ticket_activity_service
+from app.services import ticket_notification as ticket_notification_service
 
 
 class TicketError(Exception):
@@ -97,7 +98,7 @@ def _get_assignable_agent(db: Session, agent_id: int) -> User:
     return agent
 
 
-def _visibility_criterion(user: User):
+def visibility_criterion(user: User):
     if user.role == UserRole.ADMIN.value:
         return None
     if user.role == UserRole.AGENT.value:
@@ -185,7 +186,7 @@ def _apply_ticket_filters(statement, filters: TicketListQuery):
 
 def _get_accessible_ticket(db: Session, ticket_id: int, user: User) -> Ticket:
     statement = select(Ticket).where(Ticket.id == ticket_id)
-    criterion = _visibility_criterion(user)
+    criterion = visibility_criterion(user)
     if criterion is not None:
         statement = statement.where(criterion)
 
@@ -217,13 +218,19 @@ def create_ticket(db: Session, customer: User, payload: TicketCreate) -> Ticket:
     try:
         db.add(ticket)
         db.flush()
-        ticket_activity_service.record_activity(
+        activity = ticket_activity_service.record_activity(
             db,
             ticket_id=ticket.id,
             actor=customer,
             event_type=TicketActivityEventType.TICKET_CREATED,
             details={"category_id": category.id},
             created_at=now,
+        )
+        ticket_notification_service.create_notifications_for_activity(
+            db,
+            ticket=ticket,
+            activity=activity,
+            actor=customer,
         )
         db.commit()
     except Exception:
@@ -243,7 +250,7 @@ def list_tickets(
     query = filters if filters is not None else TicketListQuery(skip=skip, limit=limit)
 
     statement = select(Ticket)
-    criterion = _visibility_criterion(user)
+    criterion = visibility_criterion(user)
     if criterion is not None:
         statement = statement.where(criterion)
 
@@ -306,7 +313,7 @@ def assign_ticket(
     try:
         ticket.assigned_agent = assigned_agent
         ticket.updated_at = now
-        ticket_activity_service.record_activity(
+        activity = ticket_activity_service.record_activity(
             db,
             ticket_id=ticket.id,
             actor=actor,
@@ -316,6 +323,12 @@ def assign_ticket(
                 "to_agent_id": assigned_agent_id,
             },
             created_at=now,
+        )
+        ticket_notification_service.create_notifications_for_activity(
+            db,
+            ticket=ticket,
+            activity=activity,
+            actor=actor,
         )
         db.commit()
     except Exception:
@@ -383,7 +396,7 @@ def update_ticket_status(
 
     try:
         ticket.status = new_status.value
-        ticket_activity_service.record_activity(
+        activity = ticket_activity_service.record_activity(
             db,
             ticket_id=ticket.id,
             actor=user,
@@ -393,6 +406,12 @@ def update_ticket_status(
                 "to_status": new_status.value,
             },
             created_at=now,
+        )
+        ticket_notification_service.create_notifications_for_activity(
+            db,
+            ticket=ticket,
+            activity=activity,
+            actor=user,
         )
         db.commit()
     except Exception:

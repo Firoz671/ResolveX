@@ -16,6 +16,7 @@ if TYPE_CHECKING:
         TicketInternalNoteAttachment,
     )
     from app.models.ticket_message import TicketMessage
+    from app.models.ticket_notification import TicketNotification
 
 
 class UserRole(str, enum.Enum):
@@ -77,5 +78,10 @@ class User(Base):
     authored_activities: Mapped[list["TicketActivity"]] = relationship(
         back_populates="actor",
         foreign_keys="TicketActivity.actor_id",
+        passive_deletes=True,
+    )
+    received_notifications: Mapped[list["TicketNotification"]] = relationship(
+        back_populates="recipient",
+        foreign_keys="TicketNotification.recipient_id",
         passive_deletes=True,
     )

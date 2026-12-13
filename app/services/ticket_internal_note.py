@@ -7,6 +7,7 @@ from app.models.ticket_internal_note import TicketInternalNote
 from app.models.user import User, UserRole
 from app.schemas.ticket_internal_note import TicketInternalNoteCreate
 from app.services import ticket_activity as ticket_activity_service
+from app.services import ticket_notification as ticket_notification_service
 
 
 class TicketInternalNoteError(Exception):
@@ -67,12 +68,18 @@ def create_internal_note(
     try:
         db.add(note)
         db.flush()
-        ticket_activity_service.record_activity(
+        activity = ticket_activity_service.record_activity(
             db,
             ticket_id=ticket.id,
             actor=author,
             event_type=TicketActivityEventType.INTERNAL_NOTE_CREATED,
             details={"internal_note_id": note.id},
+        )
+        ticket_notification_service.create_notifications_for_activity(
+            db,
+            ticket=ticket,
+            activity=activity,
+            actor=author,
         )
         db.commit()
     except Exception:

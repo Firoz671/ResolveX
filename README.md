@@ -39,6 +39,8 @@ SQLite, Alembic, JWT authentication and Argon2 password hashing.
   `X-Content-Type-Options: nosniff`
 - Append-only ticket activity timeline with public/internal event visibility,
   minimal ID-only metadata and staff actor masking for customers
+- In-app ticket notifications for customers, agents and admins, created in the
+  same transaction as ticket events and scoped to current ticket visibility
 
 ## Roles and permissions
 
@@ -59,6 +61,7 @@ SQLite, Alembic, JWT authentication and Argon2 password hashing.
 | Upload internal-note attachments | No | Assigned tickets | Any ticket |
 | Delete internal-note attachments | No | Own uploads only | Any (not closed) |
 | Read activity timeline | Own tickets (public events) | Assigned tickets (all events) | Any ticket (all events) |
+| Read/mark own notifications | Own inbox | Own inbox | Own inbox |
 | List users | No | No | Yes |
 
 - Public registration always creates a **Customer** account.
@@ -358,6 +361,73 @@ The activity table is not backfilled. Historical tickets created before this
 feature was deployed do not have a complete timeline; activity starts at
 deployment.
 
+### Notifications
+
+Notifications are **in-app only**. They are persisted in the database and
+retrieved through the REST API; there are no WebSocket, email, push or
+background-worker deliveries. Clients can poll the unread-count endpoint.
+
+Notification responses contain `id`, `ticket_id`, `ticket_number`,
+`ticket_title`, `event_type`, a minimal `actor` object (`id`, `full_name`,
+`role`), `is_read`, `read_at` and `created_at`. Message bodies, internal-note
+text, attachment filenames, storage keys, checksums and internal activity
+details are never included. Customer-facing notifications mask
+staff actors as `{"id": null, "full_name": "Support team", "role": "<role>"}`.
+
+Notifications are generated for:
+
+- `ticket_created` — all active admins.
+- `assignment_changed` — the newly assigned active agent.
+- `public_message_created` — the customer for staff replies; the assigned agent
+  for customer messages, or active admins when the ticket is unassigned or the
+  assigned agent is inactive. Admin replies also notify the assigned agent. The
+  author is never notified.
+- `status_changed` — the customer, plus the assigned agent when an admin
+  performs the change.
+- `internal_note_created` — active admins and the assigned agent, excluding the
+  author. Customers never receive internal-note notifications.
+- `public_attachment_uploaded` — the counterpart for standalone attachments.
+  Attachments linked to a public message do not create a second notification.
+
+Priority changes, ticket content edits, attachment deletions and internal
+attachments do not create notifications.
+
+- `GET /api/v1/notifications` — authenticated.
+  - Returns only the caller's own visible notifications, newest first using
+    `(activity.created_at, activity.id)` as a stable tie-breaker.
+  - Query parameters:
+    - `is_read` — `true` or `false`.
+    - `ticket_id` — positive ticket ID.
+    - `event_type` — `ticket_created`, `assignment_changed`,
+      `public_message_created`, `status_changed`, `internal_note_created` or
+      `public_attachment_uploaded`.
+    - `skip` — default `0`, minimum `0`.
+    - `limit` — default `20`, minimum `1`, maximum `100`.
+  - Current ticket visibility is rechecked on every request. Agents lose access
+    to notifications for tickets they are no longer assigned to. Customers see
+    only public underlying activity.
+  - **200** with a list (possibly empty); **401** for unauthenticated or
+    inactive users; **422** for invalid query values.
+- `GET /api/v1/notifications/unread-count` — authenticated.
+  - Returns `{"unread_count": N}` for the caller's currently visible unread
+    notifications.
+- `PATCH /api/v1/notifications/{notification_id}/read` — authenticated.
+  - Marks one visible notification read. Repeating the request is idempotent
+    and preserves the original `read_at`.
+  - **200** with the notification; **404** if the notification does not exist,
+    belongs to another user, or is no longer visible.
+- `PATCH /api/v1/notifications/read-all` — authenticated.
+  - Marks all currently visible unread notifications for the caller as read.
+  - **200** with `{"updated": N}`.
+- Notification creation is part of the same database transaction as the ticket
+  operation and activity record. A notification failure rolls the operation
+  back. Notification rows are protected by a unique
+  `(recipient_id, activity_id)` constraint.
+- The notification table is **not backfilled**. Existing historical activity
+  does not generate notifications; notification history starts at deployment.
+- There is no notification creation, content update, deletion, mark-unread or
+  cross-user inbox endpoint.
+
 ### Public ticket attachments
 
 Public attachment responses contain `id`, `ticket_id`, `message_id`,
@@ -446,7 +516,8 @@ are never listed or downloaded through public attachment endpoints.
 - **403 Forbidden** — authenticated but the role or filter scope is not allowed,
   or a Customer attempts to access internal notes.
 - **404 Not Found** — missing resource, a ticket outside the caller's
-  visibility scope, or an internal note requested by an unassigned Agent.
+  visibility scope, an internal note requested by an unassigned Agent, or a
+  notification that is missing, owned by another user, or no longer visible.
 - **409 Conflict** — invalid ticket status transition, a customer editing a
   ticket that is no longer open, posting a message to a closed ticket,
   uploading/deleting a public attachment on a closed ticket, or deleting an
@@ -472,5 +543,13 @@ are never listed or downloaded through public attachment endpoints.
 - Activity metadata stores only allowlisted IDs and enum values. Internal
   activity is filtered for Customers at the query level, and staff actor names
   are masked as `Support team` in customer-facing activity responses.
+- Notifications are recipient-scoped and rechecked against current ticket
+  visibility on every read, unread-count and read-update operation. Admins
+  cannot access another user's inbox. Internal-note and internal-attachment
+  events never create customer notifications, and customer queries additionally
+  require public underlying activity.
+- Notification responses expose only ticket identity, event type, masked or
+  permitted actor identity and read state. Message bodies, note text,
+  attachment metadata and internal activity details are never returned.
 - Search input is parameterised and LIKE wildcards are escaped; no raw SQL is
   built from user input.

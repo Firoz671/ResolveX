@@ -13,6 +13,7 @@ from app.models.ticket_message import TicketMessage
 from app.models.user import User, UserRole
 from app.services import ticket as ticket_service
 from app.services import ticket_activity as ticket_activity_service
+from app.services import ticket_notification as ticket_notification_service
 from app.services.attachment_errors import (
     AttachmentClosedError,
     AttachmentForbiddenError,
@@ -76,7 +77,7 @@ def create_attachment(
         db.add(attachment)
         ticket.updated_at = now
         db.flush()
-        ticket_activity_service.record_activity(
+        activity = ticket_activity_service.record_activity(
             db,
             ticket_id=ticket.id,
             actor=user,
@@ -86,6 +87,12 @@ def create_attachment(
                 "message_id": message.id if message is not None else None,
             },
             created_at=now,
+        )
+        ticket_notification_service.create_notifications_for_activity(
+            db,
+            ticket=ticket,
+            activity=activity,
+            actor=user,
         )
         db.commit()
     except Exception:

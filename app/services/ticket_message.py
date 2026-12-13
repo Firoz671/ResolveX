@@ -10,6 +10,7 @@ from app.models.user import User
 from app.schemas.ticket_message import TicketMessageCreate
 from app.services import ticket as ticket_service
 from app.services import ticket_activity as ticket_activity_service
+from app.services import ticket_notification as ticket_notification_service
 
 
 class TicketMessageError(Exception):
@@ -43,13 +44,19 @@ def create_message(
         db.add(message)
         ticket.updated_at = now
         db.flush()
-        ticket_activity_service.record_activity(
+        activity = ticket_activity_service.record_activity(
             db,
             ticket_id=ticket.id,
             actor=author,
             event_type=TicketActivityEventType.PUBLIC_MESSAGE_CREATED,
             details={"message_id": message.id},
             created_at=now,
+        )
+        ticket_notification_service.create_notifications_for_activity(
+            db,
+            ticket=ticket,
+            activity=activity,
+            actor=author,
         )
         db.commit()
     except Exception:

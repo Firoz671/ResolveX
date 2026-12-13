@@ -16,6 +16,7 @@ from app.models.ticket_category import TicketCategory
 from app.models.ticket_internal_note import TicketInternalNote
 from app.models.ticket_internal_note_attachment import TicketInternalNoteAttachment
 from app.models.ticket_message import TicketMessage
+from app.models.ticket_notification import TicketNotification
 from app.models.user import User, UserRole
 
 __all__ = [
@@ -31,6 +32,7 @@ __all__ = [
     "TicketInternalNote",
     "TicketInternalNoteAttachment",
     "TicketMessage",
+    "TicketNotification",
     "TicketPriority",
     "TicketStatus",
     "User",
