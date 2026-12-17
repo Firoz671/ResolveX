@@ -4,6 +4,10 @@ Helpdesk & Customer Support Management API built with FastAPI, SQLAlchemy 2.0,
 SQLite (default) or PostgreSQL 17, Alembic, JWT authentication and Argon2
 password hashing.
 
+**Runtime requirement:** Python 3.14. The production image is built on
+`python:3.14-slim`; see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for the
+production deployment guide.
+
 ## Phase 1
 - FastAPI application foundation
 - SQLite + SQLAlchemy 2.0
@@ -82,8 +86,8 @@ password hashing.
 - There is no user-management API yet. `python -m app.create_admin` creates the
   initial administrator. Agent and additional admin accounts must be provisioned
   as an operational database/script step.
-- Every API endpoint except `GET /api/v1/health`, `POST /api/v1/auth/register`
-  and `POST /api/v1/auth/login` requires
+- Every API endpoint except `GET /api/v1/health`, `GET /api/v1/ready`,
+  `POST /api/v1/auth/register` and `POST /api/v1/auth/login` requires
   `Authorization: Bearer <access_token>`.
 - An inaccessible ticket returns **404**, not 403, so ticket existence is not
   disclosed across visibility scopes.
@@ -122,6 +126,9 @@ Lifecycle rules:
   `agent` role can be assigned; `assigned_agent_id: null` unassigns a ticket.
 
 ## Setup (Windows PowerShell)
+
+Python 3.14 is required; the runtime lock is compiled for 3.14 and earlier
+versions are not supported.
 
 ```powershell
 py -3.14 -m venv venv
@@ -172,6 +179,9 @@ Production configuration checklist:
 - Existing tokens issued before this release lack the required `iss`, `aud`,
   `jti` and `typ` claims and are rejected. This is a hard cutover: after
   deployment every user must log in again to receive a new token.
+- Use `/api/v1/health` for liveness and `/api/v1/ready` for readiness in the
+  container or orchestrator. The production image and full deployment
+  procedure are documented in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 
 If you already have an older `.env` without `ENVIRONMENT`, add
 `ENVIRONMENT=development` before starting the application locally.
@@ -236,9 +246,12 @@ DATABASE_URL=postgresql+psycopg://resolvex:CHANGE_ME@localhost:5432/resolvex
 ```
 
 The PostgreSQL engine uses a 5-connection pool with 10 overflow connections, a
-30-second pool wait, a 1-hour recycle interval, pre-ping, and UTC sessions. The
-SQLite engine enables WAL journaling, a 5-second busy timeout and foreign-key
-enforcement. To run the test suite against PostgreSQL, point
+30-second pool wait, a 1-hour recycle interval, pre-ping, and UTC sessions. Each
+worker can therefore use up to 15 database connections; size PostgreSQL and
+`WEB_CONCURRENCY` together as described in
+[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md). The SQLite engine enables WAL
+journaling, a 5-second busy timeout and foreign-key enforcement. To run the
+test suite against PostgreSQL, point
 `TEST_DATABASE_URL` at a disposable database:
 
 ```powershell
@@ -344,6 +357,30 @@ The `ticket_categories` table is seeded by the Phase 2 migration with
 `General`, `Technical Support`, `Billing` and `Account Issues`. Tickets can only
 reference an existing active category.
 
+## Production deployment (Docker)
+
+The production image is based on Python 3.14 slim, runs as non-root UID/GID
+`10001`, installs only the hashed `requirements.txt`, exposes port 8000 and
+serves with configurable Uvicorn workers and trusted proxy headers. Build and
+run it from the repository root:
+
+```sh
+docker build --tag resolvex:4.1 .
+docker run --detach --name resolvex \
+  --publish 8000:8000 \
+  --env-file /etc/resolvex/resolvex.env \
+  --volume resolvex-attachments:/data/attachments \
+  resolvex:4.1
+```
+
+Use `/api/v1/health` for liveness and `/api/v1/ready` for readiness. Production
+disables `/docs`, `/redoc` and `/openapi.json`. See
+[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for required environment variables
+(including one-off migration jobs), non-root storage permissions, reverse-proxy
+and request-size alignment, worker sizing and the approximately 15 database
+connections per worker, migrations, PostgreSQL and attachment backup/restore,
+rollback guidance and common operational failures.
+
 ## Development dependencies and tooling
 
 Runtime dependencies are pinned in `requirements.txt`. Development and test
@@ -413,7 +450,7 @@ pytest tests/test_rate_limit_redis.py -q
 The integration tests use unique `test:rate-limit:*` keys and delete them
 afterwards.
 
-The suite currently contains 676 tests covering authentication, role visibility,
+The suite currently contains 684 tests covering authentication, role visibility,
 creation, editing, assignment, lifecycle transitions, priority updates, search,
 filters, sorting, pagination, ticket conversations, internal notes, attachments,
 activity timeline, dashboard aggregates and metrics, invalid input, database
@@ -439,7 +476,12 @@ alembic check
 
 ### Health
 
-- `GET /api/v1/health` — public; returns `{"status": "healthy", ...}`.
+- `GET /api/v1/health` — public liveness; returns `{"status": "healthy", ...}`
+  without touching PostgreSQL or Redis.
+- `GET /api/v1/ready` — public readiness; checks database connectivity and
+  Redis availability. Returns **200** when both are healthy and **503**
+  otherwise. The response contains only fixed status values and never exposes
+  exception details or secrets.
 
 ### Authentication
 

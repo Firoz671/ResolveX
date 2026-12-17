@@ -5,16 +5,20 @@ from typing import TypedDict
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from sqlalchemy import text
 
 from app.api.v1.router import api_router
 from app.core.config import settings
 from app.core.http_security import SecurityHeadersMiddleware
 from app.core.rate_limit import (
+    RateLimiter,
     RateLimiterUnavailableError,
     clear_active_rate_limiter,
+    get_active_rate_limiter,
     initialize_rate_limiter,
     set_active_rate_limiter,
 )
+from app.db.session import engine
 
 _SAFE_VALIDATION_CONTEXT_FIELDS = frozenset(
     {
@@ -72,16 +76,23 @@ def _sanitize_validation_errors(exc: RequestValidationError) -> list[dict[str, o
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    limiter: RateLimiter | None = None
     try:
-        limiter = initialize_rate_limiter(settings)
-    except RateLimiterUnavailableError:
-        raise RuntimeError("Rate limiter backend is unavailable") from None
-    set_active_rate_limiter(limiter)
-    try:
+        try:
+            limiter = initialize_rate_limiter(settings)
+        except RateLimiterUnavailableError:
+            raise RuntimeError("Rate limiter backend is unavailable") from None
+        set_active_rate_limiter(limiter)
         yield
     finally:
-        clear_active_rate_limiter(limiter)
-        limiter.close()
+        try:
+            if limiter is not None:
+                try:
+                    clear_active_rate_limiter(limiter)
+                finally:
+                    limiter.close()
+        finally:
+            engine.dispose()
 
 
 app = FastAPI(
@@ -115,3 +126,38 @@ app.include_router(api_router, prefix="/api/v1")
 @app.get("/api/v1/health", tags=["Health"])
 def health_check() -> dict[str, str]:
     return {"status": "healthy", "service": settings.app_name}
+
+
+def _check_database() -> None:
+    with engine.connect() as connection:
+        connection.execute(text("SELECT 1"))
+
+
+def _check_redis() -> None:
+    get_active_rate_limiter().ping()
+
+
+@app.get("/api/v1/ready", tags=["Health"])
+def readiness_check() -> JSONResponse:
+    checks = {"database": "ok", "redis": "ok"}
+    ready = True
+
+    try:
+        _check_database()
+    except Exception:
+        checks["database"] = "unavailable"
+        ready = False
+
+    try:
+        _check_redis()
+    except Exception:
+        checks["redis"] = "unavailable"
+        ready = False
+
+    return JSONResponse(
+        status_code=200 if ready else 503,
+        content={
+            "status": "ready" if ready else "not_ready",
+            "checks": checks,
+        },
+    )

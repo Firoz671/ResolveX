@@ -1,0 +1,44 @@
+# Secrets and local environment files
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
+
+# Version control, CI and editor metadata
+**/.git
+.gitignore
+.github
+**/.idea
+**/.vscode
+
+# Virtual environments and Python caches
+**/.venv
+**/venv
+**/__pycache__
+**/*.py[cod]
+**/*.egg-info
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
+**/.bandit
+
+# Test, coverage and quality tooling output
+**/tests
+**/htmlcov
+**/.coverage
+**/.coverage.*
+**/coverage.xml
+.pre-commit-config.yaml
+pyproject.toml
+requirements-dev.txt
+requirements*.in
+
+# Local databases and private attachment storage
+**/*.db
+**/*.sqlite3
+**/storage
+
+# Documentation and development-only files
+docs
+README.md
+**/*.log

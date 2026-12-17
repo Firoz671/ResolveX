@@ -187,6 +187,111 @@ jobs:
       - name: Run the application tests against PostgreSQL
         run: python -m pytest
 
+  docker:
+    name: Docker
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: resolvex
+          POSTGRES_PASSWORD: resolvex
+          POSTGRES_DB: resolvex
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U resolvex -d resolvex"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7.4-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      IMAGE: resolvex:ci
+      ENVIRONMENT: production
+      DEBUG: "False"
+      SECRET_KEY: "ci-only-0123456789abcdef0123456789abcdef"
+      DATABASE_URL: postgresql+psycopg://resolvex:resolvex@127.0.0.1:5432/resolvex
+      REDIS_URL: redis://127.0.0.1:6379/0
+      ATTACHMENT_STORAGE_DIR: /data/attachments
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Build production image
+        run: docker build --tag "$IMAGE" .
+
+      - name: Verify image contents
+        run: |
+          docker run --rm --entrypoint sh "$IMAGE" -c '
+            set -eu
+            test ! -e /app/.env
+            test ! -e /app/.git
+            test ! -d /app/tests
+            test ! -e /app/requirements-dev.txt
+            if find /app -type f \( -name "*.db" -o -name "*.sqlite3" \) | grep -q .; then
+              echo "Local database files are present in the image"
+              exit 1
+            fi
+            echo "Image content check passed"
+          '
+
+      - name: Verify attachment volume is writable
+        run: |
+          docker volume create resolvex-ci-attachments
+          docker run --rm \
+            --volume resolvex-ci-attachments:/data/attachments \
+            --entrypoint python \
+            "$IMAGE" -c "from app.services.attachment_storage import AttachmentStorage; s = AttachmentStorage('/data/attachments'); s.ensure_ready(); p = s.temp_path(); p.write_bytes(b'ok'); s.discard_temp(p); print('attachment storage writable')"
+          docker volume rm resolvex-ci-attachments
+
+      - name: Run documented migration job
+        run: |
+          docker run --rm --network host \
+            -e ENVIRONMENT -e DEBUG -e SECRET_KEY -e DATABASE_URL -e REDIS_URL \
+            "$IMAGE" python -m alembic upgrade head
+          heads="$(docker run --rm --network host \
+            -e ENVIRONMENT -e DEBUG -e SECRET_KEY -e DATABASE_URL -e REDIS_URL \
+            "$IMAGE" python -m alembic heads)"
+          printf '%s\n' "$heads"
+          test "$(printf '%s\n' "$heads" | grep -c '(head)')" -eq 1
+
+      - name: Start container and smoke-test health endpoints
+        run: |
+          set -euo pipefail
+          docker run --detach --name resolvex-ci --network host \
+            -e ENVIRONMENT -e DEBUG -e SECRET_KEY -e DATABASE_URL -e REDIS_URL \
+            -e ATTACHMENT_STORAGE_DIR \
+            "$IMAGE"
+          cleanup() {
+            docker logs resolvex-ci || true
+            docker rm --force resolvex-ci || true
+          }
+          trap cleanup EXIT
+          ready=0
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent --show-error \
+              http://127.0.0.1:8000/api/v1/ready > /tmp/ready.json; then
+              ready=1
+              break
+            fi
+            sleep 1
+          done
+          test "$ready" -eq 1
+          cat /tmp/ready.json
+          curl --fail --silent --show-error http://127.0.0.1:8000/api/v1/health
+          test "$(curl --silent --output /dev/null --write-out '%{http_code}' http://127.0.0.1:8000/docs)" = "404"
+          test "$(curl --silent --output /dev/null --write-out '%{http_code}' http://127.0.0.1:8000/openapi.json)" = "404"
+          test "$(docker exec resolvex-ci id -u)" = "10001"
+
   security:
     name: Security
     runs-on: ubuntu-latest
