@@ -3,7 +3,8 @@ from types import SimpleNamespace
 
 import pytest
 from pydantic import ValidationError
-from sqlalchemy import event
+from sqlalchemy import event, select
+from sqlalchemy.dialects import postgresql, sqlite
 
 from app.models import (
     Ticket,
@@ -92,9 +93,7 @@ def dashboard_data(db_session):
     )
     billing = TicketCategory(name="Billing", description="Billing tickets")
     technical = TicketCategory(name="Technical Support", description="Tech tickets")
-    inactive_category = TicketCategory(
-        name="Legacy", description="Legacy tickets", is_active=False
-    )
+    inactive_category = TicketCategory(name="Legacy", description="Legacy tickets", is_active=False)
     zero_category = TicketCategory(name="Unused", description="No tickets")
 
     db_session.add_all(
@@ -264,6 +263,15 @@ def _range(date_from: date | None = None, date_to: date | None = None):
     return DashboardQuery(date_from=date_from, date_to=date_to)
 
 
+def _compiled_sql(expression, dialect) -> str:
+    return str(
+        select(expression).compile(
+            dialect=dialect,
+            compile_kwargs={"literal_binds": True},
+        )
+    )
+
+
 def test_overview_period_and_all_time_metrics(db_session, dashboard_data):
     period = dashboard_service.get_overview(
         db_session,
@@ -281,9 +289,7 @@ def test_overview_period_and_all_time_metrics(db_session, dashboard_data):
     assert period.average_resolution_seconds == 3610.0
     assert period.resolved_tickets_measured == 3
 
-    all_time = dashboard_service.get_overview(
-        db_session, dashboard_data.admin, _range()
-    )
+    all_time = dashboard_service.get_overview(db_session, dashboard_data.admin, _range())
     assert all_time.period.date_from is None
     assert all_time.period.date_to is None
     assert all_time.total_tickets == 7
@@ -296,18 +302,14 @@ def test_overview_period_and_all_time_metrics(db_session, dashboard_data):
 def test_overview_role_scope_never_expands_visibility(db_session, dashboard_data):
     period = _range(date(2026, 2, 2), date(2026, 2, 8))
 
-    agent = dashboard_service.get_overview(
-        db_session, dashboard_data.agent, period
-    )
+    agent = dashboard_service.get_overview(db_session, dashboard_data.agent, period)
     assert agent.total_tickets == 3
     assert agent.open_tickets == 1
     assert agent.resolved_tickets == 1
     assert agent.closed_tickets == 1
     assert agent.average_resolution_seconds == 5400.0
 
-    customer = dashboard_service.get_overview(
-        db_session, dashboard_data.customer, period
-    )
+    customer = dashboard_service.get_overview(db_session, dashboard_data.customer, period)
     assert customer.total_tickets == 2
     assert customer.open_tickets == 1
     assert customer.resolved_tickets == 1
@@ -349,9 +351,58 @@ def test_overview_negative_resolution_is_not_averaged(db_session, dashboard_data
     assert result.resolved_tickets_measured == 1
 
 
-def test_daily_trends_use_created_at_and_resolved_at_with_zero_fill(
-    db_session, dashboard_data
-):
+def test_resolution_duration_expression_is_dialect_specific():
+    sqlite_sql = _compiled_sql(
+        dashboard_service._duration_expression("sqlite"),
+        sqlite.dialect(),
+    )
+    assert "julianday(tickets.resolved_at)" in sqlite_sql
+    assert "julianday(tickets.created_at)" in sqlite_sql
+    assert "extract" not in sqlite_sql.lower()
+
+    postgres_sql = _compiled_sql(
+        dashboard_service._duration_expression("postgresql"),
+        postgresql.dialect(),
+    ).lower()
+    assert "extract(epoch from" in postgres_sql
+    assert "tickets.resolved_at - tickets.created_at" in postgres_sql
+    assert "julianday" not in postgres_sql
+
+
+def test_trend_day_bucket_is_utc_explicit_on_postgresql():
+    sqlite_sql = _compiled_sql(
+        dashboard_service._day_bucket_expression("sqlite", Ticket.created_at),
+        sqlite.dialect(),
+    )
+    assert "date(tickets.created_at)" in sqlite_sql
+    assert "timezone" not in sqlite_sql.lower()
+
+    postgres_sql = _compiled_sql(
+        dashboard_service._day_bucket_expression("postgresql", Ticket.created_at),
+        postgresql.dialect(),
+    ).lower()
+    assert "timezone('utc', tickets.created_at)" in postgres_sql
+    assert "cast(" in postgres_sql
+    assert " as date" in postgres_sql
+
+
+def test_dashboard_dialect_resolution_uses_the_bound_engine(db_session):
+    bound_dialect = db_session.get_bind().dialect.name
+    assert dashboard_service._dialect_name(db_session) == bound_dialect
+
+    postgres_session = SimpleNamespace(
+        get_bind=lambda: SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
+    )
+    dialect_name = dashboard_service._dialect_name(postgres_session)
+    assert dialect_name == "postgresql"
+    postgres_sql = _compiled_sql(
+        dashboard_service._duration_expression(dialect_name),
+        postgresql.dialect(),
+    ).lower()
+    assert "extract(epoch from" in postgres_sql
+
+
+def test_daily_trends_use_created_at_and_resolved_at_with_zero_fill(db_session, dashboard_data):
     trends = dashboard_service.get_trends(
         db_session,
         dashboard_data.admin,
@@ -378,9 +429,7 @@ def test_daily_trends_use_created_at_and_resolved_at_with_zero_fill(
     assert sum(point.tickets_resolved for point in trends.points) == 4
 
 
-def test_weekly_trends_are_iso_weeks_clipped_to_the_range(
-    db_session, dashboard_data
-):
+def test_weekly_trends_are_iso_weeks_clipped_to_the_range(db_session, dashboard_data):
     trends = dashboard_service.get_trends(
         db_session,
         dashboard_data.admin,
@@ -401,14 +450,10 @@ def test_weekly_trends_are_iso_weeks_clipped_to_the_range(
     assert trends.points[1].tickets_resolved == 1
 
 
-def test_trends_role_scope_uses_current_ticket_visibility(
-    db_session, dashboard_data
-):
+def test_trends_role_scope_uses_current_ticket_visibility(db_session, dashboard_data):
     period = dict(date_from=date(2026, 2, 2), date_to=date(2026, 2, 15))
 
-    agent = dashboard_service.get_trends(
-        db_session, dashboard_data.agent, TrendQuery(**period)
-    )
+    agent = dashboard_service.get_trends(db_session, dashboard_data.agent, TrendQuery(**period))
     assert sum(point.tickets_created for point in agent.points) == 3
     assert sum(point.tickets_resolved for point in agent.points) == 3
 
@@ -420,9 +465,7 @@ def test_trends_role_scope_uses_current_ticket_visibility(
 
 
 def test_trends_default_to_last_thirty_utc_days(db_session, dashboard_data):
-    trends = dashboard_service.get_trends(
-        db_session, dashboard_data.admin, TrendQuery()
-    )
+    trends = dashboard_service.get_trends(db_session, dashboard_data.admin, TrendQuery())
     today = datetime.now(timezone.utc).date()
     assert trends.period.date_to == today
     assert trends.period.date_from == today - timedelta(days=29)
@@ -448,9 +491,7 @@ def test_trend_range_validation(db_session, dashboard_data):
         )
 
 
-def test_distribution_includes_every_status_priority_and_category(
-    db_session, dashboard_data
-):
+def test_distribution_includes_every_status_priority_and_category(db_session, dashboard_data):
     distribution = dashboard_service.get_distribution(
         db_session,
         dashboard_data.admin,
@@ -464,17 +505,13 @@ def test_distribution_includes_every_status_priority_and_category(
         ("resolved", 2),
         ("closed", 1),
     ]
-    assert [
-        (item.priority, item.count) for item in distribution.by_priority
-    ] == [
+    assert [(item.priority, item.count) for item in distribution.by_priority] == [
         ("low", 1),
         ("medium", 2),
         ("high", 2),
         ("urgent", 1),
     ]
-    assert [
-        (item.category_name, item.count) for item in distribution.by_category
-    ] == [
+    assert [(item.category_name, item.count) for item in distribution.by_category] == [
         ("Billing", 3),
         ("Technical Support", 2),
         ("Legacy", 1),
@@ -485,9 +522,7 @@ def test_distribution_includes_every_status_priority_and_category(
 def test_distribution_role_scope_and_zero_fill(db_session, dashboard_data):
     period = _range(date(2026, 2, 2), date(2026, 2, 15))
 
-    agent = dashboard_service.get_distribution(
-        db_session, dashboard_data.agent, period
-    )
+    agent = dashboard_service.get_distribution(db_session, dashboard_data.agent, period)
     assert agent.total_tickets == 3
     assert [(item.status, item.count) for item in agent.by_status] == [
         ("open", 1),
@@ -502,18 +537,14 @@ def test_distribution_role_scope_and_zero_fill(db_session, dashboard_data):
         ("high", 1),
         ("urgent", 0),
     ]
-    assert [
-        (item.category_name, item.count) for item in agent.by_category
-    ] == [
+    assert [(item.category_name, item.count) for item in agent.by_category] == [
         ("Billing", 2),
         ("Technical Support", 1),
         ("Legacy", 0),
         ("Unused", 0),
     ]
 
-    customer = dashboard_service.get_distribution(
-        db_session, dashboard_data.customer, period
-    )
+    customer = dashboard_service.get_distribution(db_session, dashboard_data.customer, period)
     assert customer.total_tickets == 3
     assert [(item.status, item.count) for item in customer.by_status] == [
         ("open", 1),
@@ -524,9 +555,7 @@ def test_distribution_role_scope_and_zero_fill(db_session, dashboard_data):
     ]
 
 
-def test_agent_performance_counts_current_assignment_and_avg(
-    db_session, dashboard_data
-):
+def test_agent_performance_counts_current_assignment_and_avg(db_session, dashboard_data):
     performance = dashboard_service.get_agent_performance(
         db_session, dashboard_data.admin, AgentPerformanceQuery()
     )
@@ -562,9 +591,7 @@ def test_agent_performance_counts_current_assignment_and_avg(
     assert zero.assigned_tickets == 0
 
 
-def test_agent_performance_date_range_self_scope_and_admin_filter(
-    db_session, dashboard_data
-):
+def test_agent_performance_date_range_self_scope_and_admin_filter(db_session, dashboard_data):
     period = dict(date_from=date(2026, 2, 2), date_to=date(2026, 2, 8))
 
     admin = dashboard_service.get_agent_performance(
@@ -611,9 +638,7 @@ def test_agent_performance_date_range_self_scope_and_admin_filter(
         )
 
 
-def test_dashboard_services_enforce_agent_and_admin_roles(
-    db_session, dashboard_data
-):
+def test_dashboard_services_enforce_agent_and_admin_roles(db_session, dashboard_data):
     with pytest.raises(dashboard_service.DashboardForbiddenError):
         dashboard_service.get_agent_performance(
             db_session,
@@ -669,9 +694,7 @@ def test_customer_insights_uses_selected_period(db_session, dashboard_data):
 
 
 def test_customer_insights_all_time_and_empty_period(db_session, dashboard_data):
-    all_time = dashboard_service.get_customer_insights(
-        db_session, dashboard_data.admin, _range()
-    )
+    all_time = dashboard_service.get_customer_insights(db_session, dashboard_data.admin, _range())
     assert all_time.new_customers == 3
     assert all_time.tickets_created == 7
     assert all_time.average_tickets_per_customer == 2.33
@@ -703,21 +726,15 @@ def test_dashboard_queries_are_bounded(db_session, dashboard_data):
     engine = db_session.get_bind()
     event.listen(engine, "before_cursor_execute", record)
     try:
-        dashboard_service.get_overview(
-            db_session, dashboard_data.admin, _range()
-        )
+        dashboard_service.get_overview(db_session, dashboard_data.admin, _range())
         assert len(statements) == 1
         statements.clear()
 
-        dashboard_service.get_trends(
-            db_session, dashboard_data.admin, TrendQuery()
-        )
+        dashboard_service.get_trends(db_session, dashboard_data.admin, TrendQuery())
         assert len(statements) == 2
         statements.clear()
 
-        dashboard_service.get_distribution(
-            db_session, dashboard_data.admin, _range()
-        )
+        dashboard_service.get_distribution(db_session, dashboard_data.admin, _range())
         assert len(statements) == 3
         statements.clear()
 
@@ -727,9 +744,7 @@ def test_dashboard_queries_are_bounded(db_session, dashboard_data):
         assert len(statements) == 2
         statements.clear()
 
-        dashboard_service.get_customer_insights(
-            db_session, dashboard_data.admin, _range()
-        )
+        dashboard_service.get_customer_insights(db_session, dashboard_data.admin, _range())
         assert len(statements) == 5
     finally:
         event.remove(engine, "before_cursor_execute", record)

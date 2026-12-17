@@ -39,7 +39,7 @@ class TicketInternalNoteAttachment(Base):
             name="ck_ticket_internal_note_attachments_checksum_sha256_length",
         ),
         CheckConstraint(
-            "storage_key LIKE 'internal/%' AND instr(storage_key, '..') = 0",
+            "storage_key LIKE 'internal/%' AND storage_key NOT LIKE '%..%'",
             name="ck_ticket_internal_note_attachments_storage_key_internal_prefix",
         ),
         Index(
@@ -60,9 +60,7 @@ class TicketInternalNoteAttachment(Base):
         ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True
     )
     original_filename: Mapped[str] = mapped_column(String(255), nullable=False)
-    storage_key: Mapped[str] = mapped_column(
-        String(255), unique=True, index=True, nullable=False
-    )
+    storage_key: Mapped[str] = mapped_column(String(255), unique=True, index=True, nullable=False)
     content_type: Mapped[str] = mapped_column(String(100), nullable=False)
     size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
     checksum_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
@@ -73,9 +71,7 @@ class TicketInternalNoteAttachment(Base):
         index=True,
     )
 
-    internal_note: Mapped["TicketInternalNote"] = relationship(
-        back_populates="attachments"
-    )
+    internal_note: Mapped["TicketInternalNote"] = relationship(back_populates="attachments")
     uploaded_by: Mapped["User"] = relationship(
         back_populates="uploaded_internal_note_attachments",
         foreign_keys=[uploaded_by_id],

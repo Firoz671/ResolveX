@@ -2,6 +2,7 @@ from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
+from datetime_utils import as_naive_utc
 from sqlalchemy import func, select
 
 from app.core.security import create_access_token, hash_password
@@ -78,9 +79,7 @@ def _create_user(
         return user
 
 
-def _create_category(
-    session_factory, name: str = "Technical Support"
-) -> TicketCategory:
+def _create_category(session_factory, name: str = "Technical Support") -> TicketCategory:
     with session_factory() as db:
         category = TicketCategory(
             name=name,
@@ -174,9 +173,7 @@ def _set_ticket(session_factory, ticket_id: int, **values) -> None:
         db.commit()
 
 
-def _set_note_created_at(
-    session_factory, note_id: int, created_at: datetime
-) -> None:
+def _set_note_created_at(session_factory, note_id: int, created_at: datetime) -> None:
     with session_factory() as db:
         note = db.get(TicketInternalNote, note_id)
         note.created_at = created_at
@@ -304,9 +301,7 @@ def test_admin_can_create_and_list_internal_notes(workspace):
     assert stored.author_id == workspace.admin.id
     assert stored.body == "VIP customer; handle with care."
 
-    listing = _list_notes(
-        workspace.client, workspace.admin_headers, ticket["id"]
-    )
+    listing = _list_notes(workspace.client, workspace.admin_headers, ticket["id"])
     assert listing.status_code == 200, listing.text
     assert listing.json() == [data]
 
@@ -337,9 +332,7 @@ def test_assigned_agent_can_create_and_list_internal_notes(workspace):
         "role": "agent",
     }
 
-    listing = _list_notes(
-        workspace.client, workspace.agent_headers, ticket["id"]
-    )
+    listing = _list_notes(workspace.client, workspace.agent_headers, ticket["id"])
     assert listing.status_code == 200, listing.text
     assert [note["id"] for note in listing.json()] == [response.json()["id"]]
 
@@ -378,10 +371,7 @@ def test_agents_cannot_access_unassigned_or_other_agents_tickets(workspace):
         == 404
     )
     assert (
-        _list_notes(
-            workspace.client, workspace.agent_headers, unassigned["id"]
-        ).status_code
-        == 404
+        _list_notes(workspace.client, workspace.agent_headers, unassigned["id"]).status_code == 404
     )
 
     assigned = workspace.create_ticket(title="Assigned elsewhere")
@@ -403,12 +393,7 @@ def test_agents_cannot_access_unassigned_or_other_agents_tickets(workspace):
         ).status_code
         == 404
     )
-    assert (
-        _list_notes(
-            workspace.client, workspace.agent_headers, assigned["id"]
-        ).status_code
-        == 404
-    )
+    assert _list_notes(workspace.client, workspace.agent_headers, assigned["id"]).status_code == 404
     assert _note_count(workspace.session_factory) == 0
 
 
@@ -419,9 +404,7 @@ def test_internal_note_endpoints_return_404_for_missing_ticket(workspace):
         999_999,
         {"body": "Missing ticket"},
     )
-    listing = _list_notes(
-        workspace.client, workspace.admin_headers, 999_999
-    )
+    listing = _list_notes(workspace.client, workspace.admin_headers, 999_999)
 
     assert post.status_code == 404, post.text
     assert listing.status_code == 404, listing.text
@@ -430,12 +413,7 @@ def test_internal_note_endpoints_return_404_for_missing_ticket(workspace):
 def test_internal_note_endpoints_require_authentication(workspace):
     ticket = workspace.create_ticket()
 
-    assert (
-        workspace.client.get(
-            f"/api/v1/tickets/{ticket['id']}/internal-notes"
-        ).status_code
-        == 401
-    )
+    assert workspace.client.get(f"/api/v1/tickets/{ticket['id']}/internal-notes").status_code == 401
     assert (
         workspace.client.post(
             f"/api/v1/tickets/{ticket['id']}/internal-notes",
@@ -468,9 +446,7 @@ def test_inactive_users_receive_401(workspace):
         "inactive-agent@example.com",
         is_active=False,
     )
-    inactive_headers = {
-        "Authorization": f"Bearer {create_access_token(str(inactive_agent.id))}"
-    }
+    inactive_headers = {"Authorization": f"Bearer {create_access_token(str(inactive_agent.id))}"}
 
     post = _post_note(
         workspace.client,
@@ -478,9 +454,7 @@ def test_inactive_users_receive_401(workspace):
         ticket["id"],
         {"body": "Inactive user note"},
     )
-    listing = _list_notes(
-        workspace.client, inactive_headers, ticket["id"]
-    )
+    listing = _list_notes(workspace.client, inactive_headers, ticket["id"])
 
     assert post.status_code == 401, post.text
     assert listing.status_code == 401, listing.text
@@ -548,21 +522,15 @@ def test_internal_notes_are_chronological_with_stable_id_tiebreaker(workspace):
         notes.append(response.json())
 
     same_time = datetime(2026, 5, 1, 12, 0, 0)
-    _set_note_created_at(
-        workspace.session_factory, notes[0]["id"], same_time
-    )
-    _set_note_created_at(
-        workspace.session_factory, notes[1]["id"], same_time
-    )
+    _set_note_created_at(workspace.session_factory, notes[0]["id"], same_time)
+    _set_note_created_at(workspace.session_factory, notes[1]["id"], same_time)
     _set_note_created_at(
         workspace.session_factory,
         notes[2]["id"],
         datetime(2026, 5, 1, 13, 0, 0),
     )
 
-    listing = _list_notes(
-        workspace.client, workspace.admin_headers, ticket["id"]
-    )
+    listing = _list_notes(workspace.client, workspace.admin_headers, ticket["id"])
 
     assert listing.status_code == 200, listing.text
     assert [note["id"] for note in listing.json()] == [
@@ -652,18 +620,14 @@ def test_internal_note_listing_rejects_invalid_pagination(workspace, params):
 def test_internal_note_listing_is_empty_for_visible_ticket(workspace):
     ticket = workspace.create_ticket()
 
-    response = _list_notes(
-        workspace.client, workspace.admin_headers, ticket["id"]
-    )
+    response = _list_notes(workspace.client, workspace.admin_headers, ticket["id"])
 
     assert response.status_code == 200, response.text
     assert response.json() == []
 
 
 @pytest.mark.parametrize("status", ["resolved", "closed"])
-def test_internal_notes_are_allowed_on_resolved_and_closed_tickets(
-    workspace, status
-):
+def test_internal_notes_are_allowed_on_resolved_and_closed_tickets(workspace, status):
     ticket = workspace.create_ticket()
     assert (
         _assign(
@@ -694,9 +658,7 @@ def test_internal_notes_are_allowed_on_resolved_and_closed_tickets(
         ticket["id"],
         {"body": f"Agent note on {status} ticket."},
     )
-    listing = _list_notes(
-        workspace.client, workspace.agent_headers, ticket["id"]
-    )
+    listing = _list_notes(workspace.client, workspace.agent_headers, ticket["id"])
 
     assert admin_response.status_code == 201, admin_response.text
     assert agent_response.status_code == 201, agent_response.text
@@ -724,14 +686,12 @@ def test_internal_note_does_not_update_ticket_updated_at(workspace):
         ticket["id"],
         {"body": "This must not refresh the ticket."},
     )
-    listing = _list_notes(
-        workspace.client, workspace.admin_headers, ticket["id"]
-    )
+    listing = _list_notes(workspace.client, workspace.admin_headers, ticket["id"])
 
     assert response.status_code == 201, response.text
     assert listing.status_code == 200, listing.text
     stored = _stored_ticket(workspace.session_factory, ticket["id"])
-    assert stored.updated_at == old_updated_at
+    assert as_naive_utc(stored.updated_at) == old_updated_at
 
 
 def test_reassignment_changes_internal_note_access(workspace):
@@ -763,12 +723,7 @@ def test_reassignment_changes_internal_note_access(workspace):
         == 200
     )
 
-    assert (
-        _list_notes(
-            workspace.client, workspace.agent_headers, ticket["id"]
-        ).status_code
-        == 404
-    )
+    assert _list_notes(workspace.client, workspace.agent_headers, ticket["id"]).status_code == 404
     assert (
         _post_note(
             workspace.client,
@@ -779,13 +734,9 @@ def test_reassignment_changes_internal_note_access(workspace):
         == 404
     )
 
-    listing = _list_notes(
-        workspace.client, workspace.other_agent_headers, ticket["id"]
-    )
+    listing = _list_notes(workspace.client, workspace.other_agent_headers, ticket["id"])
     assert listing.status_code == 200, listing.text
-    assert [note["id"] for note in listing.json()] == [
-        first_note.json()["id"]
-    ]
+    assert [note["id"] for note in listing.json()] == [first_note.json()["id"]]
 
     second_note = _post_note(
         workspace.client,
@@ -805,9 +756,7 @@ def test_reassignment_changes_internal_note_access(workspace):
         == 200
     )
     assert (
-        _list_notes(
-            workspace.client, workspace.other_agent_headers, ticket["id"]
-        ).status_code
+        _list_notes(workspace.client, workspace.other_agent_headers, ticket["id"]).status_code
         == 404
     )
 
@@ -830,15 +779,9 @@ def test_internal_notes_are_isolated_from_public_messages(workspace):
     assert public_message.status_code == 201, public_message.text
     assert internal_note.status_code == 201, internal_note.text
 
-    customer_messages = _list_messages(
-        workspace.client, workspace.customer_headers, ticket["id"]
-    )
-    admin_messages = _list_messages(
-        workspace.client, workspace.admin_headers, ticket["id"]
-    )
-    admin_notes = _list_notes(
-        workspace.client, workspace.admin_headers, ticket["id"]
-    )
+    customer_messages = _list_messages(workspace.client, workspace.customer_headers, ticket["id"])
+    admin_messages = _list_messages(workspace.client, workspace.admin_headers, ticket["id"])
+    admin_notes = _list_notes(workspace.client, workspace.admin_headers, ticket["id"])
     ticket_response = workspace.client.get(
         f"/api/v1/tickets/{ticket['id']}",
         headers=workspace.customer_headers,
@@ -849,17 +792,11 @@ def test_internal_notes_are_isolated_from_public_messages(workspace):
     )
 
     assert customer_messages.status_code == 200
-    assert [message["id"] for message in customer_messages.json()] == [
-        public_message.json()["id"]
-    ]
+    assert [message["id"] for message in customer_messages.json()] == [public_message.json()["id"]]
     assert admin_messages.status_code == 200
-    assert [message["id"] for message in admin_messages.json()] == [
-        public_message.json()["id"]
-    ]
+    assert [message["id"] for message in admin_messages.json()] == [public_message.json()["id"]]
     assert admin_notes.status_code == 200
-    assert [note["id"] for note in admin_notes.json()] == [
-        internal_note.json()["id"]
-    ]
+    assert [note["id"] for note in admin_notes.json()] == [internal_note.json()["id"]]
     assert "Staff-only internal note." not in customer_messages.text
     assert "Staff-only internal note." not in admin_messages.text
     assert "Customer-visible message." not in admin_notes.text
@@ -882,9 +819,7 @@ def test_internal_notes_are_isolated_from_public_messages(workspace):
         assert "note_count" not in item
     assert "Staff-only internal note." not in ticket_list_response.text
 
-    customer_notes = _list_notes(
-        workspace.client, workspace.customer_headers, ticket["id"]
-    )
+    customer_notes = _list_notes(workspace.client, workspace.customer_headers, ticket["id"])
     assert customer_notes.status_code == 403
 
     assert _message_count(workspace.session_factory) == 1
@@ -913,9 +848,7 @@ def test_internal_note_responses_only_expose_minimal_author_data(workspace):
 
     responses = [
         created,
-        _list_notes(
-            workspace.client, workspace.agent_headers, ticket["id"]
-        ),
+        _list_notes(workspace.client, workspace.agent_headers, ticket["id"]),
     ]
 
     for response in responses:
@@ -962,44 +895,24 @@ def test_service_layer_enforces_staff_authorization(workspace):
         agent = db.get(User, workspace.agent.id)
         admin = db.get(User, workspace.admin.id)
 
-        with pytest.raises(
-            internal_note_service.TicketInternalNoteStaffRequiredError
-        ):
-            internal_note_service.create_internal_note(
-                db, ticket["id"], payload, customer
-            )
-        with pytest.raises(
-            internal_note_service.TicketInternalNoteStaffRequiredError
-        ):
-            internal_note_service.list_internal_notes(
-                db, ticket["id"], customer
-            )
+        with pytest.raises(internal_note_service.TicketInternalNoteStaffRequiredError):
+            internal_note_service.create_internal_note(db, ticket["id"], payload, customer)
+        with pytest.raises(internal_note_service.TicketInternalNoteStaffRequiredError):
+            internal_note_service.list_internal_notes(db, ticket["id"], customer)
 
-        with pytest.raises(
-            internal_note_service.TicketInternalNoteTicketNotFoundError
-        ):
-            internal_note_service.create_internal_note(
-                db, ticket["id"], payload, agent
-            )
-        with pytest.raises(
-            internal_note_service.TicketInternalNoteTicketNotFoundError
-        ):
+        with pytest.raises(internal_note_service.TicketInternalNoteTicketNotFoundError):
+            internal_note_service.create_internal_note(db, ticket["id"], payload, agent)
+        with pytest.raises(internal_note_service.TicketInternalNoteTicketNotFoundError):
             internal_note_service.list_internal_notes(db, ticket["id"], agent)
 
-        note = internal_note_service.create_internal_note(
-            db, ticket["id"], payload, admin
-        )
+        note = internal_note_service.create_internal_note(db, ticket["id"], payload, admin)
         assert note.author_id == admin.id
-        assert internal_note_service.list_internal_notes(
-            db, ticket["id"], admin
-        ) == [note]
+        assert internal_note_service.list_internal_notes(db, ticket["id"], admin) == [note]
 
         ticket_record = db.get(Ticket, ticket["id"])
         ticket_record.assigned_agent_id = agent.id
         db.commit()
-        notes = internal_note_service.list_internal_notes(
-            db, ticket["id"], agent
-        )
+        notes = internal_note_service.list_internal_notes(db, ticket["id"], agent)
         assert [item.id for item in notes] == [note.id]
 
     assert _note_count(workspace.session_factory) == 1
@@ -1017,15 +930,9 @@ def test_service_layer_rejects_inactive_users(workspace):
 
     with workspace.session_factory() as db:
         user = db.get(User, inactive_admin.id)
-        with pytest.raises(
-            internal_note_service.TicketInternalNoteInactiveUserError
-        ):
-            internal_note_service.create_internal_note(
-                db, ticket["id"], payload, user
-            )
-        with pytest.raises(
-            internal_note_service.TicketInternalNoteInactiveUserError
-        ):
+        with pytest.raises(internal_note_service.TicketInternalNoteInactiveUserError):
+            internal_note_service.create_internal_note(db, ticket["id"], payload, user)
+        with pytest.raises(internal_note_service.TicketInternalNoteInactiveUserError):
             internal_note_service.list_internal_notes(db, ticket["id"], user)
 
     assert _note_count(workspace.session_factory) == 0

@@ -2,6 +2,7 @@ from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
+from datetime_utils import as_naive_utc
 from sqlalchemy import func, select
 
 from app.core.security import hash_password
@@ -43,9 +44,7 @@ def _create_user(
         return user
 
 
-def _create_category(
-    session_factory, name: str = "Technical Support"
-) -> TicketCategory:
+def _create_category(session_factory, name: str = "Technical Support") -> TicketCategory:
     with session_factory() as db:
         category = TicketCategory(
             name=name,
@@ -94,9 +93,7 @@ def _post_message(client, headers: dict[str, str], ticket_id: int, payload: dict
     )
 
 
-def _list_messages(
-    client, headers: dict[str, str], ticket_id: int, **params
-):
+def _list_messages(client, headers: dict[str, str], ticket_id: int, **params):
     return client.get(
         f"/api/v1/tickets/{ticket_id}/messages",
         params=params,
@@ -125,9 +122,7 @@ def _set_ticket(session_factory, ticket_id: int, **values) -> None:
         db.commit()
 
 
-def _set_message_created_at(
-    session_factory, message_id: int, created_at: datetime
-) -> None:
+def _set_message_created_at(session_factory, message_id: int, created_at: datetime) -> None:
     with session_factory() as db:
         message = db.get(TicketMessage, message_id)
         message.created_at = created_at
@@ -250,9 +245,7 @@ def test_customer_can_create_and_list_messages_on_own_ticket(workspace):
     assert stored.author_id == workspace.customer.id
     assert stored.body == "I still cannot log in."
 
-    listing = _list_messages(
-        workspace.client, workspace.customer_headers, ticket["id"]
-    )
+    listing = _list_messages(workspace.client, workspace.customer_headers, ticket["id"])
     assert listing.status_code == 200, listing.text
     assert [message["id"] for message in listing.json()] == [data["id"]]
 
@@ -280,9 +273,7 @@ def test_assigned_agent_can_create_and_list_messages(workspace):
         "role": "agent",
     }
 
-    listing = _list_messages(
-        workspace.client, workspace.agent_headers, ticket["id"]
-    )
+    listing = _list_messages(workspace.client, workspace.agent_headers, ticket["id"])
     assert listing.status_code == 200, listing.text
     assert [message["id"] for message in listing.json()] == [response.json()["id"]]
 
@@ -299,9 +290,7 @@ def test_admin_can_message_on_unassigned_ticket(workspace):
     assert response.status_code == 201, response.text
     assert response.json()["author"]["role"] == "admin"
 
-    listing = _list_messages(
-        workspace.client, workspace.admin_headers, ticket["id"]
-    )
+    listing = _list_messages(workspace.client, workspace.admin_headers, ticket["id"])
     assert listing.status_code == 200, listing.text
     assert [message["id"] for message in listing.json()] == [response.json()["id"]]
 
@@ -338,9 +327,7 @@ def test_agents_cannot_access_unassigned_or_other_agents_tickets(workspace):
         == 404
     )
     assert (
-        _list_messages(
-            workspace.client, workspace.agent_headers, unassigned["id"]
-        ).status_code
+        _list_messages(workspace.client, workspace.agent_headers, unassigned["id"]).status_code
         == 404
     )
 
@@ -364,10 +351,7 @@ def test_agents_cannot_access_unassigned_or_other_agents_tickets(workspace):
         == 404
     )
     assert (
-        _list_messages(
-            workspace.client, workspace.agent_headers, assigned["id"]
-        ).status_code
-        == 404
+        _list_messages(workspace.client, workspace.agent_headers, assigned["id"]).status_code == 404
     )
     assert _message_count(workspace.session_factory) == 0
 
@@ -402,10 +386,7 @@ def test_reassignment_changes_message_access(workspace):
     )
 
     assert (
-        _list_messages(
-            workspace.client, workspace.agent_headers, ticket["id"]
-        ).status_code
-        == 404
+        _list_messages(workspace.client, workspace.agent_headers, ticket["id"]).status_code == 404
     )
     assert (
         _post_message(
@@ -417,13 +398,9 @@ def test_reassignment_changes_message_access(workspace):
         == 404
     )
 
-    listing = _list_messages(
-        workspace.client, workspace.other_agent_headers, ticket["id"]
-    )
+    listing = _list_messages(workspace.client, workspace.other_agent_headers, ticket["id"])
     assert listing.status_code == 200, listing.text
-    assert [message["id"] for message in listing.json()] == [
-        first_message.json()["id"]
-    ]
+    assert [message["id"] for message in listing.json()] == [first_message.json()["id"]]
 
     second_message = _post_message(
         workspace.client,
@@ -461,9 +438,7 @@ def test_closed_ticket_allows_reading_but_rejects_new_messages(workspace):
     ):
         listing = _list_messages(workspace.client, headers, ticket["id"])
         assert listing.status_code == 200, listing.text
-        assert [message["id"] for message in listing.json()] == [
-            existing.json()["id"]
-        ]
+        assert [message["id"] for message in listing.json()] == [existing.json()["id"]]
         response = _post_message(
             workspace.client,
             headers,
@@ -478,12 +453,7 @@ def test_closed_ticket_allows_reading_but_rejects_new_messages(workspace):
 def test_message_endpoints_require_authentication(workspace):
     ticket = workspace.create_ticket()
 
-    assert (
-        workspace.client.get(
-            f"/api/v1/tickets/{ticket['id']}/messages"
-        ).status_code
-        == 401
-    )
+    assert workspace.client.get(f"/api/v1/tickets/{ticket['id']}/messages").status_code == 401
     assert (
         workspace.client.post(
             f"/api/v1/tickets/{ticket['id']}/messages",
@@ -500,9 +470,7 @@ def test_message_endpoints_return_404_for_missing_ticket(workspace):
         999_999,
         {"body": "Missing ticket"},
     )
-    listing = _list_messages(
-        workspace.client, workspace.customer_headers, 999_999
-    )
+    listing = _list_messages(workspace.client, workspace.customer_headers, 999_999)
 
     assert post.status_code == 404, post.text
     assert listing.status_code == 404, listing.text
@@ -588,19 +556,13 @@ def test_messages_are_chronological_with_stable_id_tiebreaker(workspace):
         messages.append(response.json())
 
     same_time = datetime(2026, 5, 1, 12, 0, 0)
-    _set_message_created_at(
-        workspace.session_factory, messages[0]["id"], same_time
-    )
-    _set_message_created_at(
-        workspace.session_factory, messages[1]["id"], same_time
-    )
+    _set_message_created_at(workspace.session_factory, messages[0]["id"], same_time)
+    _set_message_created_at(workspace.session_factory, messages[1]["id"], same_time)
     _set_message_created_at(
         workspace.session_factory, messages[2]["id"], datetime(2026, 5, 1, 13, 0, 0)
     )
 
-    listing = _list_messages(
-        workspace.client, workspace.customer_headers, ticket["id"]
-    )
+    listing = _list_messages(workspace.client, workspace.customer_headers, ticket["id"])
 
     assert listing.status_code == 200, listing.text
     assert [message["id"] for message in listing.json()] == [
@@ -661,9 +623,7 @@ def test_message_listing_paginates(workspace):
         messages[2]["id"],
         messages[3]["id"],
     ]
-    assert [message["id"] for message in third_page.json()] == [
-        messages[4]["id"]
-    ]
+    assert [message["id"] for message in third_page.json()] == [messages[4]["id"]]
     assert beyond_last_page.json() == []
 
 
@@ -692,9 +652,7 @@ def test_message_listing_rejects_invalid_pagination(workspace, params):
 def test_message_listing_is_empty_for_visible_ticket_without_messages(workspace):
     ticket = workspace.create_ticket()
 
-    response = _list_messages(
-        workspace.client, workspace.customer_headers, ticket["id"]
-    )
+    response = _list_messages(workspace.client, workspace.customer_headers, ticket["id"])
 
     assert response.status_code == 200, response.text
     assert response.json() == []
@@ -718,7 +676,7 @@ def test_ticket_updated_at_is_refreshed_when_message_is_created(workspace):
 
     assert response.status_code == 201, response.text
     stored = _stored_ticket(workspace.session_factory, ticket["id"])
-    assert stored.updated_at > old_updated_at
+    assert as_naive_utc(stored.updated_at) > old_updated_at
 
 
 def test_message_responses_do_not_expose_sensitive_author_fields(workspace):
@@ -733,9 +691,7 @@ def test_message_responses_do_not_expose_sensitive_author_fields(workspace):
 
     responses = [
         created,
-        _list_messages(
-            workspace.client, workspace.customer_headers, ticket["id"]
-        ),
+        _list_messages(workspace.client, workspace.customer_headers, ticket["id"]),
     ]
 
     for response in responses:

@@ -1,6 +1,7 @@
 from datetime import datetime
 
 import pytest
+from datetime_utils import as_naive_utc
 
 from app.core.security import hash_password
 from app.models import Ticket, TicketCategory, User, UserRole
@@ -8,9 +9,7 @@ from app.models import Ticket, TicketCategory, User, UserRole
 PASSWORD = "StrongPass123!"
 
 
-def _create_user(
-    session_factory, role: UserRole, email: str, is_active: bool = True
-) -> User:
+def _create_user(session_factory, role: UserRole, email: str, is_active: bool = True) -> User:
     with session_factory() as db:
         user = User(
             full_name=f"{role.value.title()} User",
@@ -25,9 +24,7 @@ def _create_user(
         return user
 
 
-def _create_category(
-    session_factory, name: str = "Technical Support"
-) -> TicketCategory:
+def _create_category(session_factory, name: str = "Technical Support") -> TicketCategory:
     with session_factory() as db:
         category = TicketCategory(
             name=name,
@@ -237,9 +234,7 @@ def test_assign_rejects_malformed_payloads(client, session_factory, payload):
 @pytest.mark.parametrize("role", [UserRole.CUSTOMER, UserRole.ADMIN])
 def test_assign_rejects_non_agent_users(client, session_factory, role):
     admin = _create_user(session_factory, UserRole.ADMIN, "admin@example.com")
-    target = _create_user(
-        session_factory, role, f"target-{role.value}@example.com"
-    )
+    target = _create_user(session_factory, role, f"target-{role.value}@example.com")
     customer = _create_user(session_factory, UserRole.CUSTOMER, "customer@example.com")
     category = _create_category(session_factory)
     customer_headers = _login(client, customer.email)
@@ -257,9 +252,7 @@ def test_assign_rejects_non_agent_users(client, session_factory, role):
 def test_non_admin_cannot_assign_ticket(client, session_factory, role):
     agent = _create_user(session_factory, UserRole.AGENT, "agent@example.com")
     customer = _create_user(session_factory, UserRole.CUSTOMER, "customer@example.com")
-    requester = _create_user(
-        session_factory, role, f"requester-{role.value}@example.com"
-    )
+    requester = _create_user(session_factory, role, f"requester-{role.value}@example.com")
     category = _create_category(session_factory)
     customer_headers = _login(client, customer.email)
     requester_headers = _login(client, requester.email)
@@ -295,9 +288,7 @@ def test_assigned_tickets_requires_authentication(client):
 
 @pytest.mark.parametrize("role", [UserRole.ADMIN, UserRole.CUSTOMER])
 def test_assigned_tickets_is_agent_only(client, session_factory, role):
-    user = _create_user(
-        session_factory, role, f"requester-{role.value}@example.com"
-    )
+    user = _create_user(session_factory, role, f"requester-{role.value}@example.com")
     headers = _login(client, user.email)
 
     response = client.get("/api/v1/tickets/assigned", headers=headers)
@@ -307,28 +298,19 @@ def test_assigned_tickets_is_agent_only(client, session_factory, role):
 
 def test_agents_see_only_their_assigned_tickets(client, session_factory):
     agent = _create_user(session_factory, UserRole.AGENT, "agent@example.com")
-    other_agent = _create_user(
-        session_factory, UserRole.AGENT, "other-agent@example.com"
-    )
+    other_agent = _create_user(session_factory, UserRole.AGENT, "other-agent@example.com")
     admin = _create_user(session_factory, UserRole.ADMIN, "admin@example.com")
     customer = _create_user(session_factory, UserRole.CUSTOMER, "customer@example.com")
     category = _create_category(session_factory)
     customer_headers = _login(client, customer.email)
     admin_headers = _login(client, admin.email)
 
-    own_ticket = _create_ticket(
-        client, customer_headers, category.id, title="Own ticket"
-    )
-    other_ticket = _create_ticket(
-        client, customer_headers, category.id, title="Other ticket"
-    )
+    own_ticket = _create_ticket(client, customer_headers, category.id, title="Own ticket")
+    other_ticket = _create_ticket(client, customer_headers, category.id, title="Other ticket")
     _create_ticket(client, customer_headers, category.id, title="Unassigned ticket")
 
     assert _assign(client, admin_headers, own_ticket["id"], agent.id).status_code == 200
-    assert (
-        _assign(client, admin_headers, other_ticket["id"], other_agent.id).status_code
-        == 200
-    )
+    assert _assign(client, admin_headers, other_ticket["id"], other_agent.id).status_code == 200
 
     agent_headers = _login(client, agent.email)
     listing = client.get("/api/v1/tickets/assigned", headers=agent_headers)
@@ -409,22 +391,16 @@ def test_assigned_tickets_pagination_and_newest_first(client, session_factory):
         {"limit": 101},
     ],
 )
-def test_assigned_tickets_rejects_invalid_pagination(
-    client, session_factory, params
-):
+def test_assigned_tickets_rejects_invalid_pagination(client, session_factory, params):
     agent = _create_user(session_factory, UserRole.AGENT, "agent@example.com")
     headers = _login(client, agent.email)
 
-    response = client.get(
-        "/api/v1/tickets/assigned", params=params, headers=headers
-    )
+    response = client.get("/api/v1/tickets/assigned", params=params, headers=headers)
 
     assert response.status_code == 422
 
 
-def test_assignment_is_reflected_in_existing_agent_visibility(
-    client, session_factory
-):
+def test_assignment_is_reflected_in_existing_agent_visibility(client, session_factory):
     admin = _create_user(session_factory, UserRole.ADMIN, "admin@example.com")
     agent = _create_user(session_factory, UserRole.AGENT, "agent@example.com")
     customer = _create_user(session_factory, UserRole.CUSTOMER, "customer@example.com")
@@ -493,7 +469,7 @@ def test_assignment_preserves_lifecycle_fields(client, session_factory):
     stored = _stored_ticket(session_factory, ticket["id"])
     assert stored.status == "resolved"
     assert stored.priority == "urgent"
-    assert stored.resolved_at == resolved_at
+    assert as_naive_utc(stored.resolved_at) == resolved_at
     assert stored.closed_at is None
 
 

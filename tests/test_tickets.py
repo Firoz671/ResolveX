@@ -104,9 +104,7 @@ def test_ticket_numbers_are_unique(db_session):
     customer = create_user(db_session, UserRole.CUSTOMER, "customer@example.com")
     category = create_category(db_session)
 
-    first = Ticket(
-        title="First ticket", description="First", customer=customer, category=category
-    )
+    first = Ticket(title="First ticket", description="First", customer=customer, category=category)
     second = Ticket(
         title="Second ticket", description="Second", customer=customer, category=category
     )
@@ -183,6 +181,8 @@ def test_missing_customer_reference_is_rejected(db_session):
 
 
 def test_sqlite_foreign_keys_are_enforced(db_session):
+    if db_session.get_bind().dialect.name != "sqlite":
+        pytest.skip("SQLite foreign-key pragma assertion")
     assert db_session.execute(text("PRAGMA foreign_keys")).scalar() == 1
 
     customer = create_user(db_session, UserRole.CUSTOMER, "customer@example.com")
@@ -264,9 +264,7 @@ def test_missing_assigned_agent_reference_is_rejected(db_session):
     )
     db_session.add(ticket)
 
-    with pytest.raises(
-        InvalidTicketReferenceError, match="assigned agent does not exist"
-    ):
+    with pytest.raises(InvalidTicketReferenceError, match="assigned agent does not exist"):
         db_session.commit()
     db_session.rollback()
 
@@ -280,9 +278,7 @@ def test_missing_assigned_agent_reference_is_rejected(db_session):
         ("priority", "URGENT"),
     ],
 )
-def test_database_check_constraints_reject_invalid_enums(
-    db_session, field, value
-):
+def test_database_check_constraints_reject_invalid_enums(db_session, field, value):
     customer = create_user(db_session, UserRole.CUSTOMER, "customer@example.com")
     category = create_category(db_session)
 
@@ -294,6 +290,21 @@ def test_database_check_constraints_reject_invalid_enums(
         **{field: value},
     )
     db_session.add(ticket)
+
+    with pytest.raises(IntegrityError):
+        db_session.commit()
+    db_session.rollback()
+
+
+@pytest.mark.parametrize("role", ["", "owner", "ADMIN", "superuser"])
+def test_database_check_constraint_rejects_invalid_user_roles(db_session, role):
+    user = User(
+        full_name="Invalid Role",
+        email="invalid-role@example.com",
+        hashed_password="not-used-in-model-tests",
+        role=role,
+    )
+    db_session.add(user)
 
     with pytest.raises(IntegrityError):
         db_session.commit()

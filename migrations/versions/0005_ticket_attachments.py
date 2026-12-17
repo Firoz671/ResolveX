@@ -9,6 +9,20 @@ branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
 
+def _storage_key_check(scope: str) -> str:
+    """Build the original storage-key containment check for the target dialect.
+
+    The historical expression used SQLite's instr(). Existing SQLite databases
+    have already applied this revision, so hiding the SQLite expression behind
+    a dialect check preserves their schema exactly while giving PostgreSQL a
+    valid equivalent on a fresh upgrade. Revision 0008 later replaces this
+    check with the portable NOT LIKE form on both dialects.
+    """
+    if op.get_context().dialect.name == "sqlite":
+        return f"storage_key LIKE '{scope}/%' AND instr(storage_key, '..') = 0"
+    return f"storage_key LIKE '{scope}/%' AND position('..' in storage_key) = 0"
+
+
 def upgrade() -> None:
     op.create_table(
         "ticket_attachments",
@@ -39,7 +53,7 @@ def upgrade() -> None:
             name="ck_ticket_attachments_checksum_sha256_length",
         ),
         sa.CheckConstraint(
-            "storage_key LIKE 'public/%' AND instr(storage_key, '..') = 0",
+            _storage_key_check("public"),
             name="ck_ticket_attachments_storage_key_public_prefix",
         ),
         sa.ForeignKeyConstraint(
@@ -116,7 +130,7 @@ def upgrade() -> None:
             name="ck_ticket_internal_note_attachments_checksum_sha256_length",
         ),
         sa.CheckConstraint(
-            "storage_key LIKE 'internal/%' AND instr(storage_key, '..') = 0",
+            _storage_key_check("internal"),
             name="ck_ticket_internal_note_attachments_storage_key_internal_prefix",
         ),
         sa.ForeignKeyConstraint(

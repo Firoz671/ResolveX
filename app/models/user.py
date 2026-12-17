@@ -2,7 +2,14 @@ import enum
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
-from sqlalchemy import Boolean, DateTime, Integer, String, UniqueConstraint
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    Integer,
+    String,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
@@ -27,7 +34,13 @@ class UserRole(str, enum.Enum):
 
 class User(Base):
     __tablename__ = "users"
-    __table_args__ = (UniqueConstraint("email", name="uq_users_email"),)
+    __table_args__ = (
+        UniqueConstraint("email", name="uq_users_email"),
+        CheckConstraint(
+            "role IN ('customer', 'agent', 'admin')",
+            name="ck_users_role",
+        ),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     full_name: Mapped[str] = mapped_column(String(120), nullable=False)
@@ -68,9 +81,7 @@ class User(Base):
         foreign_keys="TicketAttachment.uploaded_by_id",
         passive_deletes=True,
     )
-    uploaded_internal_note_attachments: Mapped[
-        list["TicketInternalNoteAttachment"]
-    ] = relationship(
+    uploaded_internal_note_attachments: Mapped[list["TicketInternalNoteAttachment"]] = relationship(
         back_populates="uploaded_by",
         foreign_keys="TicketInternalNoteAttachment.uploaded_by_id",
         passive_deletes=True,

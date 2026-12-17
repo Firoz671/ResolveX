@@ -10,7 +10,6 @@ from sqlalchemy import (
     Integer,
     String,
 )
-
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
@@ -41,7 +40,7 @@ class TicketAttachment(Base):
             name="ck_ticket_attachments_checksum_sha256_length",
         ),
         CheckConstraint(
-            "storage_key LIKE 'public/%' AND instr(storage_key, '..') = 0",
+            "storage_key LIKE 'public/%' AND storage_key NOT LIKE '%..%'",
             name="ck_ticket_attachments_storage_key_public_prefix",
         ),
         Index(
@@ -65,9 +64,7 @@ class TicketAttachment(Base):
         ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True
     )
     original_filename: Mapped[str] = mapped_column(String(255), nullable=False)
-    storage_key: Mapped[str] = mapped_column(
-        String(255), unique=True, index=True, nullable=False
-    )
+    storage_key: Mapped[str] = mapped_column(String(255), unique=True, index=True, nullable=False)
     content_type: Mapped[str] = mapped_column(String(100), nullable=False)
     size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
     checksum_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
@@ -79,9 +76,7 @@ class TicketAttachment(Base):
     )
 
     ticket: Mapped["Ticket"] = relationship(back_populates="attachments")
-    message: Mapped[Optional["TicketMessage"]] = relationship(
-        back_populates="attachments"
-    )
+    message: Mapped[Optional["TicketMessage"]] = relationship(back_populates="attachments")
     uploaded_by: Mapped["User"] = relationship(
         back_populates="uploaded_ticket_attachments",
         foreign_keys=[uploaded_by_id],

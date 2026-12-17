@@ -2,6 +2,7 @@ from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
+from datetime_utils import as_naive_utc
 
 from app.core.security import hash_password
 from app.models import Ticket, TicketCategory, User, UserRole
@@ -36,9 +37,7 @@ USER_RESPONSE_FIELDS = {
 }
 
 
-def _create_user(
-    session_factory, role: UserRole, email: str, is_active: bool = True
-) -> User:
+def _create_user(session_factory, role: UserRole, email: str, is_active: bool = True) -> User:
     with session_factory() as db:
         user = User(
             full_name=f"{role.value.title()} User",
@@ -139,13 +138,9 @@ def _ids(response) -> list[int]:
 def workspace(client, session_factory):
     admin = _create_user(session_factory, UserRole.ADMIN, "admin@example.com")
     agent = _create_user(session_factory, UserRole.AGENT, "agent@example.com")
-    other_agent = _create_user(
-        session_factory, UserRole.AGENT, "other-agent@example.com"
-    )
+    other_agent = _create_user(session_factory, UserRole.AGENT, "other-agent@example.com")
     customer = _create_user(session_factory, UserRole.CUSTOMER, "customer@example.com")
-    other_customer = _create_user(
-        session_factory, UserRole.CUSTOMER, "other@example.com"
-    )
+    other_customer = _create_user(session_factory, UserRole.CUSTOMER, "other@example.com")
     technical = _create_category(session_factory, "Technical Support")
     billing = _create_category(session_factory, "Billing")
 
@@ -205,9 +200,9 @@ def test_complete_ticket_workflow_from_creation_to_closure(workspace):
     assert ticket["resolved_at"] is None
     assert ticket["closed_at"] is None
 
-    assert _ids(
-        workspace.client.get("/api/v1/tickets", headers=workspace.customer_headers)
-    ) == [ticket["id"]]
+    assert _ids(workspace.client.get("/api/v1/tickets", headers=workspace.customer_headers)) == [
+        ticket["id"]
+    ]
     assert (
         workspace.client.get(
             f"/api/v1/tickets/{ticket['id']}",
@@ -235,9 +230,7 @@ def test_complete_ticket_workflow_from_creation_to_closure(workspace):
         workspace.client.get("/api/v1/tickets", headers=workspace.agent_headers)
     )
     assert ticket["id"] in _ids(
-        workspace.client.get(
-            "/api/v1/tickets/assigned", headers=workspace.agent_headers
-        )
+        workspace.client.get("/api/v1/tickets/assigned", headers=workspace.agent_headers)
     )
     assert (
         workspace.client.get(
@@ -247,9 +240,7 @@ def test_complete_ticket_workflow_from_creation_to_closure(workspace):
         == 404
     )
 
-    priority = _patch_priority(
-        workspace.client, ticket["id"], "high", workspace.agent_headers
-    )
+    priority = _patch_priority(workspace.client, ticket["id"], "high", workspace.agent_headers)
     assert priority.status_code == 200, priority.text
     assert priority.json()["priority"] == "high"
 
@@ -259,9 +250,7 @@ def test_complete_ticket_workflow_from_creation_to_closure(workspace):
     assert in_progress.status_code == 200, in_progress.text
     assert in_progress.json()["status"] == "in_progress"
 
-    resolved = _patch_status(
-        workspace.client, ticket["id"], "resolved", workspace.agent_headers
-    )
+    resolved = _patch_status(workspace.client, ticket["id"], "resolved", workspace.agent_headers)
     assert resolved.status_code == 200, resolved.text
     resolved_data = resolved.json()
     assert resolved_data["status"] == "resolved"
@@ -304,9 +293,7 @@ def test_complete_ticket_workflow_from_creation_to_closure(workspace):
         == 403
     )
 
-    closed = _patch_status(
-        workspace.client, ticket["id"], "closed", workspace.admin_headers
-    )
+    closed = _patch_status(workspace.client, ticket["id"], "closed", workspace.admin_headers)
     assert closed.status_code == 200, closed.text
     closed_data = closed.json()
     assert closed_data["status"] == "closed"
@@ -362,16 +349,12 @@ def test_complete_ticket_workflow_from_creation_to_closure(workspace):
 def test_unassigned_ticket_is_visible_only_to_customer_and_admin(workspace):
     ticket = workspace.create_ticket(title="Unassigned ticket")
 
-    assert _ids(
-        workspace.client.get("/api/v1/tickets", headers=workspace.customer_headers)
-    ) == [ticket["id"]]
-    assert _ids(
-        workspace.client.get("/api/v1/tickets", headers=workspace.agent_headers)
-    ) == []
+    assert _ids(workspace.client.get("/api/v1/tickets", headers=workspace.customer_headers)) == [
+        ticket["id"]
+    ]
+    assert _ids(workspace.client.get("/api/v1/tickets", headers=workspace.agent_headers)) == []
     assert (
-        workspace.client.get(
-            "/api/v1/tickets/assigned", headers=workspace.agent_headers
-        ).json()
+        workspace.client.get("/api/v1/tickets/assigned", headers=workspace.agent_headers).json()
         == []
     )
     assert (
@@ -387,15 +370,13 @@ def test_unassigned_ticket_is_visible_only_to_customer_and_admin(workspace):
         == 404
     )
     assert (
-        _patch_priority(
-            workspace.client, ticket["id"], "high", workspace.agent_headers
-        ).status_code
+        _patch_priority(workspace.client, ticket["id"], "high", workspace.agent_headers).status_code
         == 404
     )
 
-    assert _ids(
-        workspace.client.get("/api/v1/tickets", headers=workspace.admin_headers)
-    ) == [ticket["id"]]
+    assert _ids(workspace.client.get("/api/v1/tickets", headers=workspace.admin_headers)) == [
+        ticket["id"]
+    ]
     assert _ids(
         workspace.client.get(
             "/api/v1/tickets",
@@ -404,9 +385,7 @@ def test_unassigned_ticket_is_visible_only_to_customer_and_admin(workspace):
         )
     ) == [ticket["id"]]
 
-    updated = _patch_status(
-        workspace.client, ticket["id"], "in_progress", workspace.admin_headers
-    )
+    updated = _patch_status(workspace.client, ticket["id"], "in_progress", workspace.admin_headers)
     assert updated.status_code == 200, updated.text
     assert updated.json()["status"] == "in_progress"
     assert updated.json()["assigned_agent_id"] is None
@@ -421,13 +400,11 @@ def test_unassigned_ticket_is_visible_only_to_customer_and_admin(workspace):
 def test_reassignment_transfers_visibility_between_agents(workspace):
     ticket = workspace.create_ticket(title="Reassignment ticket")
 
-    first = _assign(
-        workspace.client, ticket["id"], workspace.agent.id, workspace.admin_headers
-    )
+    first = _assign(workspace.client, ticket["id"], workspace.agent.id, workspace.admin_headers)
     assert first.status_code == 200, first.text
-    assert _ids(
-        workspace.client.get("/api/v1/tickets", headers=workspace.agent_headers)
-    ) == [ticket["id"]]
+    assert _ids(workspace.client.get("/api/v1/tickets", headers=workspace.agent_headers)) == [
+        ticket["id"]
+    ]
     assert (
         workspace.client.get(
             f"/api/v1/tickets/{ticket['id']}",
@@ -447,13 +424,9 @@ def test_reassignment_transfers_visibility_between_agents(workspace):
     assert second.json()["status"] == "open"
     assert second.json()["priority"] == "medium"
 
-    assert _ids(
-        workspace.client.get("/api/v1/tickets", headers=workspace.agent_headers)
-    ) == []
+    assert _ids(workspace.client.get("/api/v1/tickets", headers=workspace.agent_headers)) == []
     assert (
-        workspace.client.get(
-            "/api/v1/tickets/assigned", headers=workspace.agent_headers
-        ).json()
+        workspace.client.get("/api/v1/tickets/assigned", headers=workspace.agent_headers).json()
         == []
     )
     assert (
@@ -469,21 +442,15 @@ def test_reassignment_transfers_visibility_between_agents(workspace):
         == 404
     )
     assert (
-        _patch_priority(
-            workspace.client, ticket["id"], "high", workspace.agent_headers
-        ).status_code
+        _patch_priority(workspace.client, ticket["id"], "high", workspace.agent_headers).status_code
         == 404
     )
 
+    assert _ids(workspace.client.get("/api/v1/tickets", headers=workspace.other_agent_headers)) == [
+        ticket["id"]
+    ]
     assert _ids(
-        workspace.client.get(
-            "/api/v1/tickets", headers=workspace.other_agent_headers
-        )
-    ) == [ticket["id"]]
-    assert _ids(
-        workspace.client.get(
-            "/api/v1/tickets/assigned", headers=workspace.other_agent_headers
-        )
+        workspace.client.get("/api/v1/tickets/assigned", headers=workspace.other_agent_headers)
     ) == [ticket["id"]]
     assert (
         _patch_status(
@@ -495,9 +462,9 @@ def test_reassignment_transfers_visibility_between_agents(workspace):
         == 200
     )
 
-    assert _ids(
-        workspace.client.get("/api/v1/tickets", headers=workspace.customer_headers)
-    ) == [ticket["id"]]
+    assert _ids(workspace.client.get("/api/v1/tickets", headers=workspace.customer_headers)) == [
+        ticket["id"]
+    ]
 
 
 def test_unassignment_removes_agent_access_but_not_customer_or_admin_access(
@@ -514,19 +481,13 @@ def test_unassignment_removes_agent_access_but_not_customer_or_admin_access(
         == 200
     )
 
-    unassigned = _assign(
-        workspace.client, ticket["id"], None, workspace.admin_headers
-    )
+    unassigned = _assign(workspace.client, ticket["id"], None, workspace.admin_headers)
     assert unassigned.status_code == 200, unassigned.text
     assert unassigned.json()["assigned_agent_id"] is None
 
-    assert _ids(
-        workspace.client.get("/api/v1/tickets", headers=workspace.agent_headers)
-    ) == []
+    assert _ids(workspace.client.get("/api/v1/tickets", headers=workspace.agent_headers)) == []
     assert (
-        workspace.client.get(
-            "/api/v1/tickets/assigned", headers=workspace.agent_headers
-        ).json()
+        workspace.client.get("/api/v1/tickets/assigned", headers=workspace.agent_headers).json()
         == []
     )
     assert (
@@ -555,17 +516,17 @@ def test_unassignment_removes_agent_access_but_not_customer_or_admin_access(
             headers=workspace.admin_headers,
         )
     ) == [ticket["id"]]
-    assert _ids(
-        workspace.client.get("/api/v1/tickets", headers=workspace.customer_headers)
-    ) == [ticket["id"]]
+    assert _ids(workspace.client.get("/api/v1/tickets", headers=workspace.customer_headers)) == [
+        ticket["id"]
+    ]
 
     reassigned = _assign(
         workspace.client, ticket["id"], workspace.agent.id, workspace.admin_headers
     )
     assert reassigned.status_code == 200, reassigned.text
-    assert _ids(
-        workspace.client.get("/api/v1/tickets", headers=workspace.agent_headers)
-    ) == [ticket["id"]]
+    assert _ids(workspace.client.get("/api/v1/tickets", headers=workspace.agent_headers)) == [
+        ticket["id"]
+    ]
 
 
 def test_reopening_a_resolved_ticket_allows_resolving_it_again(workspace):
@@ -592,9 +553,7 @@ def test_reopening_a_resolved_ticket_allows_resolving_it_again(workspace):
     first_resolved_at = first_resolution.json()["resolved_at"]
     assert first_resolved_at is not None
 
-    reopened = _patch_status(
-        workspace.client, ticket["id"], "in_progress", workspace.admin_headers
-    )
+    reopened = _patch_status(workspace.client, ticket["id"], "in_progress", workspace.admin_headers)
     assert reopened.status_code == 200, reopened.text
     assert reopened.json()["status"] == "in_progress"
     assert reopened.json()["resolved_at"] is None
@@ -608,9 +567,7 @@ def test_reopening_a_resolved_ticket_allows_resolving_it_again(workspace):
     assert second_resolved_at is not None
     assert second_resolved_at != first_resolved_at
 
-    closed = _patch_status(
-        workspace.client, ticket["id"], "closed", workspace.admin_headers
-    )
+    closed = _patch_status(workspace.client, ticket["id"], "closed", workspace.admin_headers)
     assert closed.status_code == 200, closed.text
     assert closed.json()["resolved_at"] == second_resolved_at
     assert closed.json()["closed_at"] is not None
@@ -635,15 +592,13 @@ def test_closed_ticket_rejects_every_status_change_for_assigned_agent(workspace)
     )
 
     for target in ALL_STATUSES:
-        response = _patch_status(
-            workspace.client, ticket["id"], target, workspace.agent_headers
-        )
+        response = _patch_status(workspace.client, ticket["id"], target, workspace.agent_headers)
         assert response.status_code == 409, (target, response.text)
 
     stored = workspace.stored_ticket(ticket["id"])
     assert stored.status == "closed"
-    assert stored.resolved_at == datetime(2026, 3, 1, 10, 0, 0)
-    assert stored.closed_at == datetime(2026, 3, 2, 10, 0, 0)
+    assert as_naive_utc(stored.resolved_at) == datetime(2026, 3, 1, 10, 0, 0)
+    assert as_naive_utc(stored.closed_at) == datetime(2026, 3, 2, 10, 0, 0)
 
 
 def test_combined_filters_respect_role_visibility(workspace):
@@ -725,9 +680,7 @@ def test_combined_filters_respect_role_visibility(workspace):
     }
 
     assert _ids(
-        workspace.client.get(
-            "/api/v1/tickets", params=combined, headers=workspace.customer_headers
-        )
+        workspace.client.get("/api/v1/tickets", params=combined, headers=workspace.customer_headers)
     ) == [customer_target["id"]]
 
     assert _ids(
@@ -739,9 +692,7 @@ def test_combined_filters_respect_role_visibility(workspace):
     ) == [customer_target["id"]]
 
     assert _ids(
-        workspace.client.get(
-            "/api/v1/tickets", params=combined, headers=workspace.agent_headers
-        )
+        workspace.client.get("/api/v1/tickets", params=combined, headers=workspace.agent_headers)
     ) == [customer_target["id"]]
 
     assert set(
@@ -794,9 +745,7 @@ def test_ticket_and_user_responses_do_not_expose_sensitive_fields(workspace):
     ticket = workspace.create_ticket(title="Sensitive response ticket")
 
     responses = [
-        workspace.client.get(
-            f"/api/v1/tickets/{ticket['id']}", headers=workspace.customer_headers
-        ),
+        workspace.client.get(f"/api/v1/tickets/{ticket['id']}", headers=workspace.customer_headers),
         workspace.client.get("/api/v1/tickets", headers=workspace.customer_headers),
         _assign(
             workspace.client,
@@ -804,12 +753,8 @@ def test_ticket_and_user_responses_do_not_expose_sensitive_fields(workspace):
             workspace.agent.id,
             workspace.admin_headers,
         ),
-        _patch_status(
-            workspace.client, ticket["id"], "in_progress", workspace.agent_headers
-        ),
-        _patch_priority(
-            workspace.client, ticket["id"], "urgent", workspace.agent_headers
-        ),
+        _patch_status(workspace.client, ticket["id"], "in_progress", workspace.agent_headers),
+        _patch_priority(workspace.client, ticket["id"], "urgent", workspace.agent_headers),
     ]
 
     for response in responses:
@@ -837,16 +782,12 @@ def test_ticket_and_user_responses_do_not_expose_sensitive_fields(workspace):
     assert "hashed_password" not in user_detail.json()
 
     assert (
-        workspace.client.get(
-            "/api/v1/users/999999", headers=workspace.admin_headers
-        ).status_code
+        workspace.client.get("/api/v1/users/999999", headers=workspace.admin_headers).status_code
         == 404
     )
     for headers in (workspace.customer_headers, workspace.agent_headers):
         assert workspace.client.get("/api/v1/users", headers=headers).status_code == 403
         assert (
-            workspace.client.get(
-                f"/api/v1/users/{workspace.admin.id}", headers=headers
-            ).status_code
+            workspace.client.get(f"/api/v1/users/{workspace.admin.id}", headers=headers).status_code
             == 403
         )

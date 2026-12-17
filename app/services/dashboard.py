@@ -1,6 +1,6 @@
 from datetime import date, datetime, time, timedelta, timezone
 
-from sqlalchemy import and_, case, func, select
+from sqlalchemy import Date, and_, case, cast, func, select
 from sqlalchemy.orm import Session
 
 from app.models.ticket import Ticket, TicketPriority, TicketStatus
@@ -36,6 +36,7 @@ STAFF_ROLES = (UserRole.ADMIN.value, UserRole.AGENT.value)
 SECONDS_PER_DAY = 86400.0
 DEFAULT_TREND_DAYS = 30
 MAX_TREND_DAYS = 366
+SUPPORTED_DIALECTS = ("postgresql", "sqlite")
 
 
 class DashboardError(Exception):
@@ -102,16 +103,32 @@ def resolve_trend_range(query: TrendQuery) -> tuple[date, date]:
     if date_to < date_from:
         raise DashboardValidationError("date_to must be on or after date_from")
     if (date_to - date_from).days + 1 > MAX_TREND_DAYS:
-        raise DashboardValidationError(
-            f"Trend ranges cannot exceed {MAX_TREND_DAYS} days"
-        )
+        raise DashboardValidationError(f"Trend ranges cannot exceed {MAX_TREND_DAYS} days")
     return date_from, date_to
 
 
-def _duration_expression():
+def _dialect_name(db: Session) -> str:
+    """Return the database dialect backing the session."""
+    name = db.get_bind().dialect.name
+    if name not in SUPPORTED_DIALECTS:
+        raise DashboardError(f"Unsupported database dialect for dashboard metrics: {name}")
+    return name
+
+
+def _duration_expression(dialect_name: str):
+    """Return resolution duration in seconds for the active database dialect."""
+    if dialect_name == "postgresql":
+        return func.extract("epoch", Ticket.resolved_at - Ticket.created_at)
     return (
         func.julianday(Ticket.resolved_at) - func.julianday(Ticket.created_at)
     ) * SECONDS_PER_DAY
+
+
+def _day_bucket_expression(dialect_name: str, column):
+    """Return a calendar-day expression normalized to UTC for trend grouping."""
+    if dialect_name == "postgresql":
+        return cast(func.timezone("UTC", column), Date)
+    return func.date(column)
 
 
 def _valid_resolution_condition():
@@ -121,19 +138,14 @@ def _valid_resolution_condition():
     )
 
 
-def get_overview(
-    db: Session, user: User, query: DashboardQuery
-) -> DashboardOverview:
-    conditions = _ticket_conditions(
-        user, query.date_from, query.date_to, Ticket.created_at
-    )
+def get_overview(db: Session, user: User, query: DashboardQuery) -> DashboardOverview:
+    conditions = _ticket_conditions(user, query.date_from, query.date_to, Ticket.created_at)
+    duration_expression = _duration_expression(_dialect_name(db))
 
     statement = select(
         func.count(Ticket.id).label("total_tickets"),
         func.coalesce(
-            func.sum(
-                case((Ticket.status == TicketStatus.OPEN.value, 1), else_=0)
-            ),
+            func.sum(case((Ticket.status == TicketStatus.OPEN.value, 1), else_=0)),
             0,
         ).label("open_tickets"),
         func.coalesce(
@@ -146,27 +158,19 @@ def get_overview(
             0,
         ).label("in_progress_tickets"),
         func.coalesce(
-            func.sum(
-                case((Ticket.status == TicketStatus.PENDING.value, 1), else_=0)
-            ),
+            func.sum(case((Ticket.status == TicketStatus.PENDING.value, 1), else_=0)),
             0,
         ).label("pending_tickets"),
         func.coalesce(
-            func.sum(
-                case((Ticket.status == TicketStatus.RESOLVED.value, 1), else_=0)
-            ),
+            func.sum(case((Ticket.status == TicketStatus.RESOLVED.value, 1), else_=0)),
             0,
         ).label("resolved_tickets"),
         func.coalesce(
-            func.sum(
-                case((Ticket.status == TicketStatus.CLOSED.value, 1), else_=0)
-            ),
+            func.sum(case((Ticket.status == TicketStatus.CLOSED.value, 1), else_=0)),
             0,
         ).label("closed_tickets"),
         func.coalesce(
-            func.sum(
-                case((Ticket.assigned_agent_id.is_(None), 1), else_=0)
-            ),
+            func.sum(case((Ticket.assigned_agent_id.is_(None), 1), else_=0)),
             0,
         ).label("unassigned_tickets"),
         func.coalesce(
@@ -186,14 +190,12 @@ def get_overview(
         ).label("unassigned_active_tickets"),
         func.avg(
             case(
-                (_valid_resolution_condition(), _duration_expression()),
+                (_valid_resolution_condition(), duration_expression),
                 else_=None,
             )
         ).label("average_resolution_seconds"),
         func.coalesce(
-            func.sum(
-                case((Ticket.resolved_at.is_not(None), 1), else_=0)
-            ),
+            func.sum(case((Ticket.resolved_at.is_not(None), 1), else_=0)),
             0,
         ).label("resolved_tickets_measured"),
     ).select_from(Ticket)
@@ -237,18 +239,19 @@ def _day_range(date_from: date, date_to: date):
         current += timedelta(days=1)
 
 
-def get_trends(
-    db: Session, user: User, query: TrendQuery
-) -> DashboardTrends:
+def get_trends(db: Session, user: User, query: TrendQuery) -> DashboardTrends:
     date_from, date_to = resolve_trend_range(query)
+    dialect_name = _dialect_name(db)
+    created_day = _day_bucket_expression(dialect_name, Ticket.created_at)
+    resolved_day = _day_bucket_expression(dialect_name, Ticket.resolved_at)
 
     created_statement = (
         select(
-            func.date(Ticket.created_at).label("day"),
+            created_day.label("day"),
             func.count(Ticket.id).label("count"),
         )
         .select_from(Ticket)
-        .group_by(func.date(Ticket.created_at))
+        .group_by(created_day)
     )
     created_rows = db.execute(
         _where(
@@ -259,12 +262,12 @@ def get_trends(
 
     resolved_statement = (
         select(
-            func.date(Ticket.resolved_at).label("day"),
+            resolved_day.label("day"),
             func.count(Ticket.id).label("count"),
         )
         .select_from(Ticket)
         .where(Ticket.resolved_at.is_not(None))
-        .group_by(func.date(Ticket.resolved_at))
+        .group_by(resolved_day)
     )
     resolved_rows = db.execute(
         _where(
@@ -291,9 +294,7 @@ def get_trends(
         weeks: dict[date, dict[str, int]] = {}
         for day in _day_range(date_from, date_to):
             week_start = day - timedelta(days=day.weekday())
-            bucket = weeks.setdefault(
-                week_start, {"tickets_created": 0, "tickets_resolved": 0}
-            )
+            bucket = weeks.setdefault(week_start, {"tickets_created": 0, "tickets_resolved": 0})
             bucket["tickets_created"] += created.get(day, 0)
             bucket["tickets_resolved"] += resolved.get(day, 0)
 
@@ -315,35 +316,23 @@ def get_trends(
     )
 
 
-def get_distribution(
-    db: Session, user: User, query: DashboardQuery
-) -> DashboardDistribution:
-    conditions = _ticket_conditions(
-        user, query.date_from, query.date_to, Ticket.created_at
-    )
+def get_distribution(db: Session, user: User, query: DashboardQuery) -> DashboardDistribution:
+    conditions = _ticket_conditions(user, query.date_from, query.date_to, Ticket.created_at)
 
     status_statement = (
-        select(Ticket.status, func.count(Ticket.id))
-        .select_from(Ticket)
-        .group_by(Ticket.status)
+        select(Ticket.status, func.count(Ticket.id)).select_from(Ticket).group_by(Ticket.status)
     )
     status_counts = {
         str(status): int(count)
-        for status, count in db.execute(
-            _where(status_statement, conditions)
-        ).all()
+        for status, count in db.execute(_where(status_statement, conditions)).all()
     }
 
     priority_statement = (
-        select(Ticket.priority, func.count(Ticket.id))
-        .select_from(Ticket)
-        .group_by(Ticket.priority)
+        select(Ticket.priority, func.count(Ticket.id)).select_from(Ticket).group_by(Ticket.priority)
     )
     priority_counts = {
         str(priority): int(count)
-        for priority, count in db.execute(
-            _where(priority_statement, conditions)
-        ).all()
+        for priority, count in db.execute(_where(priority_statement, conditions)).all()
     }
 
     category_conditions = [Ticket.category_id == TicketCategory.id]
@@ -351,13 +340,9 @@ def get_distribution(
     if criterion is not None:
         category_conditions.append(criterion)
     if query.date_from is not None:
-        category_conditions.append(
-            Ticket.created_at >= _start_of_day(query.date_from)
-        )
+        category_conditions.append(Ticket.created_at >= _start_of_day(query.date_from))
     if query.date_to is not None:
-        category_conditions.append(
-            Ticket.created_at <= _end_of_day(query.date_to)
-        )
+        category_conditions.append(Ticket.created_at <= _end_of_day(query.date_to))
 
     category_statement = (
         select(
@@ -410,11 +395,10 @@ def get_agent_performance(
     if user.role not in (UserRole.ADMIN.value, UserRole.AGENT.value):
         raise DashboardForbiddenError("Staff access required")
 
+    effective_agent_id: int | None
     if user.role == UserRole.AGENT.value:
         if query.agent_id is not None and query.agent_id != user.id:
-            raise DashboardForbiddenError(
-                "Agents can only view their own performance"
-            )
+            raise DashboardForbiddenError("Agents can only view their own performance")
         effective_agent_id = user.id
     else:
         effective_agent_id = query.agent_id
@@ -425,15 +409,12 @@ def get_agent_performance(
 
     ticket_conditions = [Ticket.assigned_agent_id == User.id]
     if query.date_from is not None:
-        ticket_conditions.append(
-            Ticket.created_at >= _start_of_day(query.date_from)
-        )
+        ticket_conditions.append(Ticket.created_at >= _start_of_day(query.date_from))
     if query.date_to is not None:
-        ticket_conditions.append(
-            Ticket.created_at <= _end_of_day(query.date_to)
-        )
+        ticket_conditions.append(Ticket.created_at <= _end_of_day(query.date_to))
 
     assigned_tickets = func.count(Ticket.id)
+    duration_expression = _duration_expression(_dialect_name(db))
     statement = (
         select(
             User.id,
@@ -441,20 +422,16 @@ def get_agent_performance(
             User.is_active,
             assigned_tickets.label("assigned_tickets"),
             func.coalesce(
-                func.sum(
-                    case((Ticket.status.in_(ACTIVE_STATUSES), 1), else_=0)
-                ),
+                func.sum(case((Ticket.status.in_(ACTIVE_STATUSES), 1), else_=0)),
                 0,
             ).label("active_assigned_tickets"),
             func.coalesce(
-                func.sum(
-                    case((Ticket.resolved_at.is_not(None), 1), else_=0)
-                ),
+                func.sum(case((Ticket.resolved_at.is_not(None), 1), else_=0)),
                 0,
             ).label("resolved_tickets"),
             func.avg(
                 case(
-                    (_valid_resolution_condition(), _duration_expression()),
+                    (_valid_resolution_condition(), duration_expression),
                     else_=None,
                 )
             ).label("average_resolution_seconds"),
@@ -470,9 +447,7 @@ def get_agent_performance(
     rows = db.execute(statement).all()
 
     count_statement = select(func.count(User.id)).select_from(User)
-    total = _coalesced(
-        db.execute(_where(count_statement, agent_conditions)).scalar_one()
-    )
+    total = _coalesced(db.execute(_where(count_statement, agent_conditions)).scalar_one())
 
     items = [
         AgentPerformanceItem(
@@ -480,13 +455,9 @@ def get_agent_performance(
             full_name=row.full_name,
             is_active=bool(row.is_active),
             assigned_tickets=_coalesced(row.assigned_tickets),
-            active_assigned_tickets=_coalesced(
-                row.active_assigned_tickets
-            ),
+            active_assigned_tickets=_coalesced(row.active_assigned_tickets),
             resolved_tickets=_coalesced(row.resolved_tickets),
-            average_resolution_seconds=_rounded(
-                row.average_resolution_seconds
-            ),
+            average_resolution_seconds=_rounded(row.average_resolution_seconds),
         )
         for row in rows
     ]
@@ -515,19 +486,13 @@ def get_customer_insights(
             0,
         ),
     ).where(*customer_conditions)
-    total_customers, active_customers = db.execute(
-        snapshot_statement
-    ).one()
+    total_customers, active_customers = db.execute(snapshot_statement).one()
 
     new_customer_conditions = list(customer_conditions)
     if query.date_from is not None:
-        new_customer_conditions.append(
-            User.created_at >= _start_of_day(query.date_from)
-        )
+        new_customer_conditions.append(User.created_at >= _start_of_day(query.date_from))
     if query.date_to is not None:
-        new_customer_conditions.append(
-            User.created_at <= _end_of_day(query.date_to)
-        )
+        new_customer_conditions.append(User.created_at <= _end_of_day(query.date_to))
     new_customers = db.execute(
         _where(
             select(func.count(User.id)).select_from(User),
@@ -535,9 +500,7 @@ def get_customer_insights(
         )
     ).scalar_one()
 
-    ticket_conditions = _ticket_conditions(
-        user, query.date_from, query.date_to, Ticket.created_at
-    )
+    ticket_conditions = _ticket_conditions(user, query.date_from, query.date_to, Ticket.created_at)
     ticket_statement = select(
         func.count(Ticket.id),
         func.count(func.distinct(Ticket.customer_id)),
@@ -559,27 +522,20 @@ def get_customer_insights(
         customers_with_active_tickets,
     ) = db.execute(_where(ticket_statement, ticket_conditions)).one()
 
-    repeat_statement = (
-        select(func.count())
-        .select_from(
-            select(Ticket.customer_id)
-            .where(*ticket_conditions)
-            .group_by(Ticket.customer_id)
-            .having(func.count(Ticket.id) >= 2)
-            .subquery()
-        )
+    repeat_statement = select(func.count()).select_from(
+        select(Ticket.customer_id)
+        .where(*ticket_conditions)
+        .group_by(Ticket.customer_id)
+        .having(func.count(Ticket.id) >= 2)
+        .subquery()
     )
     repeat_customers = db.execute(repeat_statement).scalar_one()
 
     message_conditions = []
     if query.date_from is not None:
-        message_conditions.append(
-            TicketMessage.created_at >= _start_of_day(query.date_from)
-        )
+        message_conditions.append(TicketMessage.created_at >= _start_of_day(query.date_from))
     if query.date_to is not None:
-        message_conditions.append(
-            TicketMessage.created_at <= _end_of_day(query.date_to)
-        )
+        message_conditions.append(TicketMessage.created_at <= _end_of_day(query.date_to))
     message_statement = (
         select(
             func.count(TicketMessage.id),
@@ -593,9 +549,7 @@ def get_customer_insights(
                 0,
             ),
             func.coalesce(
-                func.sum(
-                    case((User.role.in_(STAFF_ROLES), 1), else_=0)
-                ),
+                func.sum(case((User.role.in_(STAFF_ROLES), 1), else_=0)),
                 0,
             ),
         )
@@ -611,9 +565,7 @@ def get_customer_insights(
     tickets_created = _coalesced(tickets_created)
     customers_with_tickets = _coalesced(customers_with_tickets)
     average_tickets_per_customer = (
-        round(tickets_created / customers_with_tickets, 2)
-        if customers_with_tickets
-        else None
+        round(tickets_created / customers_with_tickets, 2) if customers_with_tickets else None
     )
 
     return DashboardCustomerInsights(
@@ -624,13 +576,9 @@ def get_customer_insights(
         tickets_created=tickets_created,
         customers_with_tickets=customers_with_tickets,
         repeat_customers=_coalesced(repeat_customers),
-        customers_with_active_tickets=_coalesced(
-            customers_with_active_tickets
-        ),
+        customers_with_active_tickets=_coalesced(customers_with_active_tickets),
         average_tickets_per_customer=average_tickets_per_customer,
         public_messages_total=_coalesced(public_messages_total),
-        public_messages_from_customers=_coalesced(
-            public_messages_from_customers
-        ),
+        public_messages_from_customers=_coalesced(public_messages_from_customers),
         public_messages_from_staff=_coalesced(public_messages_from_staff),
     )

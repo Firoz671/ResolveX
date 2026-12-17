@@ -2,6 +2,7 @@ from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
+from datetime_utils import as_naive_utc
 
 from app.core.security import hash_password
 from app.models import Ticket, TicketCategory, User, UserRole
@@ -31,9 +32,7 @@ OLD_RESOLVED_AT = datetime(2026, 1, 2, 3, 4, 5)
 OLD_CLOSED_AT = datetime(2026, 2, 3, 4, 5, 6)
 
 
-def _create_user(
-    session_factory, role: UserRole, email: str, is_active: bool = True
-) -> User:
+def _create_user(session_factory, role: UserRole, email: str, is_active: bool = True) -> User:
     with session_factory() as db:
         user = User(
             full_name=f"{role.value.title()} User",
@@ -70,9 +69,7 @@ def _login(client, email: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {response.json()['access_token']}"}
 
 
-def _create_ticket_via_api(
-    client, headers: dict[str, str], category_id: int
-) -> dict:
+def _create_ticket_via_api(client, headers: dict[str, str], category_id: int) -> dict:
     response = client.post(
         "/api/v1/tickets",
         json={
@@ -114,9 +111,7 @@ def _patch_priority(client, ticket_id: int, value, headers: dict[str, str]):
 def workspace(client, session_factory):
     admin = _create_user(session_factory, UserRole.ADMIN, "admin@example.com")
     agent = _create_user(session_factory, UserRole.AGENT, "agent@example.com")
-    other_agent = _create_user(
-        session_factory, UserRole.AGENT, "other-agent@example.com"
-    )
+    other_agent = _create_user(session_factory, UserRole.AGENT, "other-agent@example.com")
     customer = _create_user(session_factory, UserRole.CUSTOMER, "customer@example.com")
     category = _create_category(session_factory)
 
@@ -174,9 +169,7 @@ def test_allowed_status_transitions(workspace, initial, target):
         resolved_at=resolved_at,
     )
 
-    response = _patch_status(
-        workspace.client, ticket["id"], target, workspace.admin_headers
-    )
+    response = _patch_status(workspace.client, ticket["id"], target, workspace.admin_headers)
 
     assert response.status_code == 200, response.text
     data = response.json()
@@ -195,7 +188,7 @@ def test_allowed_status_transitions(workspace, initial, target):
         assert stored.resolved_at is not None
         assert stored.closed_at is None
     elif target == "closed":
-        assert stored.resolved_at == OLD_RESOLVED_AT
+        assert as_naive_utc(stored.resolved_at) == OLD_RESOLVED_AT
         assert stored.closed_at is not None
     elif target == "in_progress" and initial == "resolved":
         assert stored.resolved_at is None
@@ -216,15 +209,13 @@ def test_invalid_status_transitions_are_rejected(workspace, initial, target):
         closed_at=closed_at,
     )
 
-    response = _patch_status(
-        workspace.client, ticket["id"], target, workspace.admin_headers
-    )
+    response = _patch_status(workspace.client, ticket["id"], target, workspace.admin_headers)
 
     assert response.status_code == 409, response.text
     stored = workspace.stored_ticket(ticket["id"])
     assert stored.status == initial
-    assert stored.resolved_at == resolved_at
-    assert stored.closed_at == closed_at
+    assert as_naive_utc(stored.resolved_at) == resolved_at
+    assert as_naive_utc(stored.closed_at) == closed_at
 
 
 @pytest.mark.parametrize("target", ALL_STATUSES)
@@ -236,25 +227,19 @@ def test_closed_ticket_rejects_every_status_change(workspace, target):
         closed_at=OLD_CLOSED_AT,
     )
 
-    response = _patch_status(
-        workspace.client, ticket["id"], target, workspace.admin_headers
-    )
+    response = _patch_status(workspace.client, ticket["id"], target, workspace.admin_headers)
 
     assert response.status_code == 409, response.text
     stored = workspace.stored_ticket(ticket["id"])
     assert stored.status == "closed"
-    assert stored.resolved_at == OLD_RESOLVED_AT
-    assert stored.closed_at == OLD_CLOSED_AT
+    assert as_naive_utc(stored.resolved_at) == OLD_RESOLVED_AT
+    assert as_naive_utc(stored.closed_at) == OLD_CLOSED_AT
 
 
 def test_resolving_sets_resolved_at(workspace):
-    ticket = workspace.create_ticket(
-        status="in_progress", assigned_agent_id=workspace.agent.id
-    )
+    ticket = workspace.create_ticket(status="in_progress", assigned_agent_id=workspace.agent.id)
 
-    response = _patch_status(
-        workspace.client, ticket["id"], "resolved", workspace.agent_headers
-    )
+    response = _patch_status(workspace.client, ticket["id"], "resolved", workspace.agent_headers)
 
     assert response.status_code == 200, response.text
     stored = workspace.stored_ticket(ticket["id"])
@@ -270,14 +255,12 @@ def test_closing_keeps_resolved_at_and_sets_closed_at(workspace):
         resolved_at=OLD_RESOLVED_AT,
     )
 
-    response = _patch_status(
-        workspace.client, ticket["id"], "closed", workspace.admin_headers
-    )
+    response = _patch_status(workspace.client, ticket["id"], "closed", workspace.admin_headers)
 
     assert response.status_code == 200, response.text
     stored = workspace.stored_ticket(ticket["id"])
     assert stored.status == "closed"
-    assert stored.resolved_at == OLD_RESOLVED_AT
+    assert as_naive_utc(stored.resolved_at) == OLD_RESOLVED_AT
     assert stored.closed_at is not None
     assert stored.closed_at != stored.resolved_at
 
@@ -290,9 +273,7 @@ def test_reopening_clears_resolved_and_closed_timestamps(workspace):
         closed_at=OLD_CLOSED_AT,
     )
 
-    response = _patch_status(
-        workspace.client, ticket["id"], "in_progress", workspace.agent_headers
-    )
+    response = _patch_status(workspace.client, ticket["id"], "in_progress", workspace.agent_headers)
 
     assert response.status_code == 200, response.text
     stored = workspace.stored_ticket(ticket["id"])
@@ -303,9 +284,7 @@ def test_reopening_clears_resolved_and_closed_timestamps(workspace):
 
 def test_admin_can_change_status_of_unassigned_and_other_agents_tickets(workspace):
     unassigned = workspace.create_ticket()
-    other_agents_ticket = workspace.create_ticket(
-        assigned_agent_id=workspace.other_agent.id
-    )
+    other_agents_ticket = workspace.create_ticket(assigned_agent_id=workspace.other_agent.id)
 
     for ticket in (unassigned, other_agents_ticket):
         response = _patch_status(
@@ -324,9 +303,7 @@ def test_admin_can_change_priority(workspace, priority):
         resolved_at=OLD_RESOLVED_AT,
     )
 
-    response = _patch_priority(
-        workspace.client, ticket["id"], priority, workspace.admin_headers
-    )
+    response = _patch_priority(workspace.client, ticket["id"], priority, workspace.admin_headers)
 
     assert response.status_code == 200, response.text
     data = response.json()
@@ -339,16 +316,14 @@ def test_admin_can_change_priority(workspace, priority):
     stored = workspace.stored_ticket(ticket["id"])
     assert stored.priority == priority
     assert stored.status == "resolved"
-    assert stored.resolved_at == OLD_RESOLVED_AT
+    assert as_naive_utc(stored.resolved_at) == OLD_RESOLVED_AT
     assert stored.closed_at is None
 
 
 def test_assigned_agent_can_change_status(workspace):
     ticket = workspace.create_ticket(assigned_agent_id=workspace.agent.id)
 
-    response = _patch_status(
-        workspace.client, ticket["id"], "in_progress", workspace.agent_headers
-    )
+    response = _patch_status(workspace.client, ticket["id"], "in_progress", workspace.agent_headers)
 
     assert response.status_code == 200, response.text
     assert response.json()["status"] == "in_progress"
@@ -358,9 +333,7 @@ def test_assigned_agent_can_change_status(workspace):
 def test_assigned_agent_can_change_priority(workspace):
     ticket = workspace.create_ticket(assigned_agent_id=workspace.agent.id)
 
-    response = _patch_priority(
-        workspace.client, ticket["id"], "urgent", workspace.agent_headers
-    )
+    response = _patch_priority(workspace.client, ticket["id"], "urgent", workspace.agent_headers)
 
     assert response.status_code == 200, response.text
     assert response.json()["priority"] == "urgent"
@@ -370,9 +343,7 @@ def test_assigned_agent_can_change_priority(workspace):
 def test_agent_cannot_change_status_of_unassigned_ticket(workspace):
     ticket = workspace.create_ticket()
 
-    response = _patch_status(
-        workspace.client, ticket["id"], "in_progress", workspace.agent_headers
-    )
+    response = _patch_status(workspace.client, ticket["id"], "in_progress", workspace.agent_headers)
 
     assert response.status_code == 404, response.text
     assert workspace.stored_ticket(ticket["id"]).status == "open"
@@ -381,9 +352,7 @@ def test_agent_cannot_change_status_of_unassigned_ticket(workspace):
 def test_agent_cannot_change_status_of_another_agents_ticket(workspace):
     ticket = workspace.create_ticket(assigned_agent_id=workspace.other_agent.id)
 
-    response = _patch_status(
-        workspace.client, ticket["id"], "in_progress", workspace.agent_headers
-    )
+    response = _patch_status(workspace.client, ticket["id"], "in_progress", workspace.agent_headers)
 
     assert response.status_code == 404, response.text
     assert workspace.stored_ticket(ticket["id"]).status == "open"
@@ -392,9 +361,7 @@ def test_agent_cannot_change_status_of_another_agents_ticket(workspace):
 def test_agent_cannot_change_priority_of_unassigned_ticket(workspace):
     ticket = workspace.create_ticket()
 
-    response = _patch_priority(
-        workspace.client, ticket["id"], "high", workspace.agent_headers
-    )
+    response = _patch_priority(workspace.client, ticket["id"], "high", workspace.agent_headers)
 
     assert response.status_code == 404, response.text
     assert workspace.stored_ticket(ticket["id"]).priority == "medium"
@@ -403,9 +370,7 @@ def test_agent_cannot_change_priority_of_unassigned_ticket(workspace):
 def test_agent_cannot_change_priority_of_another_agents_ticket(workspace):
     ticket = workspace.create_ticket(assigned_agent_id=workspace.other_agent.id)
 
-    response = _patch_priority(
-        workspace.client, ticket["id"], "high", workspace.agent_headers
-    )
+    response = _patch_priority(workspace.client, ticket["id"], "high", workspace.agent_headers)
 
     assert response.status_code == 404, response.text
     assert workspace.stored_ticket(ticket["id"]).priority == "medium"
@@ -428,9 +393,7 @@ def test_customer_cannot_change_status(workspace):
 def test_customer_cannot_change_priority(workspace):
     ticket = workspace.create_ticket(assigned_agent_id=workspace.agent.id)
 
-    response = _patch_priority(
-        workspace.client, ticket["id"], "urgent", workspace.customer_headers
-    )
+    response = _patch_priority(workspace.client, ticket["id"], "urgent", workspace.customer_headers)
 
     assert response.status_code == 403, response.text
     assert workspace.stored_ticket(ticket["id"]).priority == "medium"
@@ -532,13 +495,11 @@ def test_priority_change_preserves_lifecycle_timestamps(workspace):
         closed_at=OLD_CLOSED_AT,
     )
 
-    response = _patch_priority(
-        workspace.client, ticket["id"], "urgent", workspace.agent_headers
-    )
+    response = _patch_priority(workspace.client, ticket["id"], "urgent", workspace.agent_headers)
 
     assert response.status_code == 200, response.text
     stored = workspace.stored_ticket(ticket["id"])
     assert stored.priority == "urgent"
     assert stored.status == "closed"
-    assert stored.resolved_at == OLD_RESOLVED_AT
-    assert stored.closed_at == OLD_CLOSED_AT
+    assert as_naive_utc(stored.resolved_at) == OLD_RESOLVED_AT
+    assert as_naive_utc(stored.closed_at) == OLD_CLOSED_AT
