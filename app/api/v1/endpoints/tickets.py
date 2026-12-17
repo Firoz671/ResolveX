@@ -1,4 +1,4 @@
-﻿import logging
+import logging
 from typing import Annotated, NoReturn
 
 from fastapi import (
@@ -24,6 +24,7 @@ from app.api.deps import (
     require_customer,
     require_staff,
 )
+from app.core.config import settings
 from app.models.user import User
 from app.schemas.ticket import (
     TicketAssign,
@@ -76,6 +77,8 @@ _ATTACHMENT_DOWNLOAD_HEADERS = {
     "Content-Security-Policy": "default-src 'none'; sandbox",
     "Cross-Origin-Resource-Policy": "same-origin",
 }
+
+_ATTACHMENT_REQUEST_BODY_LIMIT = settings.attachment_max_size_bytes + (64 * 1024)
 
 
 @router.post("", response_model=TicketRead, status_code=status.HTTP_201_CREATED)
@@ -137,16 +140,11 @@ def list_ticket_activity(
     current_user: User = Depends(get_current_user),
 ):
     try:
-        activities = ticket_activity_service.list_activity(
-            db, ticket_id, current_user, skip, limit
-        )
+        activities = ticket_activity_service.list_activity(db, ticket_id, current_user, skip, limit)
     except ticket_service.TicketNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
-    return [
-        build_ticket_activity_read(activity, current_user)
-        for activity in activities
-    ]
+    return [build_ticket_activity_read(activity, current_user) for activity in activities]
 
 
 @router.post(
@@ -161,9 +159,7 @@ def create_ticket_message(
     current_user: User = Depends(get_current_user),
 ):
     try:
-        return ticket_message_service.create_message(
-            db, ticket_id, payload, current_user
-        )
+        return ticket_message_service.create_message(db, ticket_id, payload, current_user)
     except ticket_service.TicketNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except ticket_message_service.TicketClosedForMessagingError as exc:
@@ -179,9 +175,7 @@ def list_ticket_messages(
     current_user: User = Depends(get_current_user),
 ):
     try:
-        return ticket_message_service.list_messages(
-            db, ticket_id, current_user, skip, limit
-        )
+        return ticket_message_service.list_messages(db, ticket_id, current_user, skip, limit)
     except ticket_service.TicketNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
@@ -271,9 +265,7 @@ def assign_ticket(
     current_user: User = Depends(require_admin),
 ):
     try:
-        return ticket_service.assign_ticket(
-            db, ticket_id, payload.assigned_agent_id, current_user
-        )
+        return ticket_service.assign_ticket(db, ticket_id, payload.assigned_agent_id, current_user)
     except ticket_service.TicketNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except ticket_service.AssignedAgentNotFoundError as exc:
@@ -292,9 +284,7 @@ def update_ticket_status(
     current_user: User = Depends(require_staff),
 ):
     try:
-        return ticket_service.update_ticket_status(
-            db, ticket_id, payload.status, current_user
-        )
+        return ticket_service.update_ticket_status(db, ticket_id, payload.status, current_user)
     except ticket_service.TicketNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except ticket_service.TicketStaffActionForbiddenError as exc:
@@ -311,9 +301,7 @@ def update_ticket_priority(
     current_user: User = Depends(require_staff),
 ):
     try:
-        return ticket_service.update_ticket_priority(
-            db, ticket_id, payload.priority, current_user
-        )
+        return ticket_service.update_ticket_priority(db, ticket_id, payload.priority, current_user)
     except ticket_service.TicketNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except ticket_service.TicketStaffActionForbiddenError as exc:
@@ -322,9 +310,7 @@ def update_ticket_priority(
 
 def _raise_attachment_http_error(exc: Exception) -> NoReturn:
     if isinstance(exc, AttachmentTooLargeError):
-        raise HTTPException(
-            status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail=str(exc)
-        ) from exc
+        raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail=str(exc)) from exc
     if isinstance(exc, EmptyAttachmentError):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
@@ -347,13 +333,9 @@ def _raise_attachment_http_error(exc: Exception) -> NoReturn:
             AttachmentNotFoundError,
         ),
     ):
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)
-        ) from exc
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     if isinstance(exc, AttachmentClosedError):
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT, detail=str(exc)
-        ) from exc
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     if isinstance(
         exc,
         (
@@ -361,12 +343,8 @@ def _raise_attachment_http_error(exc: Exception) -> NoReturn:
             ticket_internal_note_service.TicketInternalNoteStaffRequiredError,
         ),
     ):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)
-        ) from exc
-    if isinstance(
-        exc, ticket_internal_note_service.TicketInternalNoteInactiveUserError
-    ):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    if isinstance(exc, ticket_internal_note_service.TicketInternalNoteInactiveUserError):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=str(exc),
@@ -379,6 +357,7 @@ def _raise_attachment_http_error(exc: Exception) -> NoReturn:
     "/{ticket_id}/attachments",
     response_model=TicketAttachmentRead,
     status_code=status.HTTP_201_CREATED,
+    max_body_size=_ATTACHMENT_REQUEST_BODY_LIMIT,
 )
 def upload_ticket_attachment(
     ticket_id: int,
@@ -469,6 +448,7 @@ def delete_ticket_attachment(
     "/{ticket_id}/internal-notes/{note_id}/attachments",
     response_model=TicketInternalNoteAttachmentRead,
     status_code=status.HTTP_201_CREATED,
+    max_body_size=_ATTACHMENT_REQUEST_BODY_LIMIT,
 )
 def upload_internal_note_attachment(
     ticket_id: int,
@@ -506,9 +486,7 @@ def list_internal_note_attachments(
         _raise_attachment_http_error(exc)
 
 
-@router.get(
-    "/{ticket_id}/internal-notes/{note_id}/attachments/{attachment_id}/download"
-)
+@router.get("/{ticket_id}/internal-notes/{note_id}/attachments/{attachment_id}/download")
 def download_internal_note_attachment(
     ticket_id: int,
     note_id: int,

@@ -6,6 +6,7 @@ from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
+from datetime_utils import as_naive_utc
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
@@ -201,18 +202,14 @@ def _list_public(client, headers: dict[str, str], ticket_id: int, **params):
     )
 
 
-def _download_public(
-    client, headers: dict[str, str], ticket_id: int, attachment_id: int
-):
+def _download_public(client, headers: dict[str, str], ticket_id: int, attachment_id: int):
     return client.get(
         f"/api/v1/tickets/{ticket_id}/attachments/{attachment_id}/download",
         headers=headers,
     )
 
 
-def _delete_public(
-    client, headers: dict[str, str], ticket_id: int, attachment_id: int
-):
+def _delete_public(client, headers: dict[str, str], ticket_id: int, attachment_id: int):
     return client.delete(
         f"/api/v1/tickets/{ticket_id}/attachments/{attachment_id}",
         headers=headers,
@@ -223,13 +220,9 @@ def _delete_public(
 def workspace(client, session_factory, attachment_storage):
     admin = _create_user(session_factory, UserRole.ADMIN, "admin@example.com")
     agent = _create_user(session_factory, UserRole.AGENT, "agent@example.com")
-    other_agent = _create_user(
-        session_factory, UserRole.AGENT, "other-agent@example.com"
-    )
+    other_agent = _create_user(session_factory, UserRole.AGENT, "other-agent@example.com")
     customer = _create_user(session_factory, UserRole.CUSTOMER, "customer@example.com")
-    other_customer = _create_user(
-        session_factory, UserRole.CUSTOMER, "other@example.com"
-    )
+    other_customer = _create_user(session_factory, UserRole.CUSTOMER, "other@example.com")
     category = _create_category(session_factory)
 
     admin_headers = _login(client, admin.email)
@@ -297,9 +290,7 @@ def test_public_attachment_upload_list_download_delete_lifecycle(workspace):
     assert stored[0].checksum_sha256 == hashlib.sha256(PDF_BYTES).hexdigest()
     assert workspace.attachment_storage.exists(stored[0].storage_key, scope="public")
 
-    listing = _list_public(
-        workspace.client, workspace.customer_headers, workspace.ticket["id"]
-    )
+    listing = _list_public(workspace.client, workspace.customer_headers, workspace.ticket["id"])
     assert listing.status_code == 200, listing.text
     assert [item["id"] for item in listing.json()] == [attachment_id]
 
@@ -312,7 +303,12 @@ def test_public_attachment_upload_list_download_delete_lifecycle(workspace):
     assert download.status_code == 200, download.text
     assert download.content == PDF_BYTES
     assert download.headers["x-content-type-options"] == "nosniff"
+    assert download.headers["x-frame-options"] == "DENY"
+    assert download.headers["referrer-policy"] == "no-referrer"
     assert download.headers["cache-control"] == "private, no-store"
+    assert download.headers["content-security-policy"] == "default-src 'none'; sandbox"
+    assert download.headers["cross-origin-resource-policy"] == "same-origin"
+    assert len(download.headers.get_list("x-content-type-options")) == 1
     assert "attachment" in download.headers["content-disposition"]
     assert "report.pdf" in download.headers["content-disposition"]
     assert "public/" not in download.text if download.text else True
@@ -326,12 +322,8 @@ def test_public_attachment_upload_list_download_delete_lifecycle(workspace):
     )
     assert deleted.status_code == 204, deleted.text
     assert _stored_attachments(workspace.session_factory, workspace.ticket["id"]) == []
-    assert not workspace.attachment_storage.exists(
-        stored[0].storage_key, scope="public"
-    )
-    empty = _list_public(
-        workspace.client, workspace.customer_headers, workspace.ticket["id"]
-    )
+    assert not workspace.attachment_storage.exists(stored[0].storage_key, scope="public")
+    empty = _list_public(workspace.client, workspace.customer_headers, workspace.ticket["id"])
     assert empty.status_code == 200
     assert empty.json() == []
 
@@ -440,9 +432,7 @@ def test_public_and_internal_attachments_are_isolated(workspace):
     internal_id = second_internal.json()["id"]
     public_id = public.json()["id"]
 
-    public_list = _list_public(
-        workspace.client, workspace.customer_headers, ticket_id
-    )
+    public_list = _list_public(workspace.client, workspace.customer_headers, ticket_id)
     assert [item["id"] for item in public_list.json()] == [public_id]
 
     internal_list = workspace.client.get(
@@ -522,9 +512,7 @@ def test_closed_ticket_public_upload_rejected_but_download_allowed(workspace):
 
 def test_public_upload_updates_ticket_updated_at(workspace):
     old_updated_at = datetime(2020, 1, 1, 0, 0, 0)
-    _set_ticket(
-        workspace.session_factory, workspace.ticket["id"], updated_at=old_updated_at
-    )
+    _set_ticket(workspace.session_factory, workspace.ticket["id"], updated_at=old_updated_at)
 
     response = _upload_public(
         workspace.client,
@@ -535,7 +523,7 @@ def test_public_upload_updates_ticket_updated_at(workspace):
     )
     assert response.status_code == 201, response.text
     stored = _stored_ticket(workspace.session_factory, workspace.ticket["id"])
-    assert stored.updated_at > old_updated_at
+    assert as_naive_utc(stored.updated_at) > old_updated_at
 
 
 def test_public_attachment_can_link_to_public_message(workspace):
@@ -607,9 +595,7 @@ def test_public_attachment_can_link_to_public_message(workspace):
         ("binary.txt", b"\x00\x01\x02\xff", 415),
     ],
 )
-def test_public_upload_rejects_invalid_content(
-    workspace, filename, content, expected_status
-):
+def test_public_upload_rejects_invalid_content(workspace, filename, content, expected_status):
     response = _upload_public(
         workspace.client,
         workspace.customer_headers,
@@ -629,6 +615,37 @@ def test_public_upload_rejects_oversized_file(workspace):
         b"%PDF-" + b"0" * (10 * 1024 * 1024),
     )
     assert response.status_code == 413, response.text
+    assert "10485760-byte limit" in response.text
+
+
+def test_public_upload_accepts_exact_size_limit(workspace):
+    content = b"%PDF-" + b"0" * ((10 * 1024 * 1024) - len(b"%PDF-"))
+
+    response = _upload_public(
+        workspace.client,
+        workspace.customer_headers,
+        workspace.ticket["id"],
+        "boundary.pdf",
+        content,
+    )
+
+    assert response.status_code == 201, response.text
+    assert response.json()["size_bytes"] == 10 * 1024 * 1024
+
+
+def test_public_upload_rejects_one_byte_over_limit(workspace):
+    content = b"%PDF-" + b"0" * ((10 * 1024 * 1024) - len(b"%PDF-") + 1)
+
+    response = _upload_public(
+        workspace.client,
+        workspace.customer_headers,
+        workspace.ticket["id"],
+        "boundary.pdf",
+        content,
+    )
+
+    assert response.status_code == 413, response.text
+    assert "10485760-byte limit" in response.text
 
 
 @pytest.mark.parametrize(
@@ -654,9 +671,7 @@ def test_public_upload_rejects_oversized_file(workspace):
         ),
     ],
 )
-def test_public_upload_accepts_allowed_types(
-    workspace, filename, content, expected_type
-):
+def test_public_upload_accepts_allowed_types(workspace, filename, content, expected_type):
     response = _upload_public(
         workspace.client,
         workspace.customer_headers,
@@ -706,10 +721,7 @@ def test_public_filename_traversal_and_header_injection_are_sanitized(workspace)
         injected.json()["id"],
     )
     assert download.status_code == 200
-    assert all(
-        "\r" not in value and "\n" not in value
-        for value in download.headers.values()
-    )
+    assert all("\r" not in value and "\n" not in value for value in download.headers.values())
 
     bidi = _upload_public(
         workspace.client,
@@ -761,9 +773,7 @@ def test_public_delete_requires_uploader_or_admin(workspace):
     assert allowed.status_code == 204, allowed.text
 
 
-def test_public_delete_commits_metadata_before_file_cleanup(
-    workspace, monkeypatch
-):
+def test_public_delete_commits_metadata_before_file_cleanup(workspace, monkeypatch):
     ticket_id = workspace.ticket["id"]
     upload = _upload_public(
         workspace.client,
@@ -905,6 +915,20 @@ def test_attachment_database_constraints_and_ticket_cascade(db_session):
         db_session.commit()
     db_session.rollback()
 
+    traversal = TicketAttachment(
+        ticket=ticket,
+        uploaded_by=customer,
+        original_filename="traversal.pdf",
+        storage_key="public/aa/../bb/" + "b" * 32,
+        content_type="application/pdf",
+        size_bytes=10,
+        checksum_sha256="c" * 64,
+    )
+    db_session.add(traversal)
+    with pytest.raises(IntegrityError):
+        db_session.commit()
+    db_session.rollback()
+
     zero_size = TicketAttachment(
         ticket=ticket,
         uploaded_by=customer,
@@ -923,9 +947,7 @@ def test_attachment_database_constraints_and_ticket_cascade(db_session):
     db_session.delete(ticket)
     db_session.commit()
     assert (
-        db_session.scalar(
-            select(TicketAttachment).where(TicketAttachment.id == attachment_id)
-        )
+        db_session.scalar(select(TicketAttachment).where(TicketAttachment.id == attachment_id))
         is None
     )
 

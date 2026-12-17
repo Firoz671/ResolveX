@@ -4,6 +4,7 @@ from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
+from datetime_utils import as_naive_utc
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
@@ -152,9 +153,7 @@ def _upload_internal(
     )
 
 
-def _list_internal(
-    client, headers: dict[str, str], ticket_id: int, note_id: int, **params
-):
+def _list_internal(client, headers: dict[str, str], ticket_id: int, note_id: int, **params):
     return client.get(
         f"/api/v1/tickets/{ticket_id}/internal-notes/{note_id}/attachments",
         params=params,
@@ -192,9 +191,7 @@ def _delete_internal(
 def workspace(client, session_factory, attachment_storage):
     admin = _create_user(session_factory, UserRole.ADMIN, "admin@example.com")
     agent = _create_user(session_factory, UserRole.AGENT, "agent@example.com")
-    other_agent = _create_user(
-        session_factory, UserRole.AGENT, "other-agent@example.com"
-    )
+    other_agent = _create_user(session_factory, UserRole.AGENT, "other-agent@example.com")
     customer = _create_user(session_factory, UserRole.CUSTOMER, "customer@example.com")
     category = _create_category(session_factory)
 
@@ -205,9 +202,7 @@ def workspace(client, session_factory, attachment_storage):
 
     ticket = _create_ticket(client, customer_headers, category.id)
     _assign(client, admin_headers, ticket["id"], agent.id)
-    second_ticket = _create_ticket(
-        client, customer_headers, category.id, title="Second ticket"
-    )
+    second_ticket = _create_ticket(client, customer_headers, category.id, title="Second ticket")
     _assign(client, admin_headers, second_ticket["id"], agent.id)
     note = _post_note(client, agent_headers, ticket["id"])
     second_note = _post_note(client, agent_headers, second_ticket["id"])
@@ -261,9 +256,7 @@ def test_internal_attachment_upload_list_download_delete_lifecycle(workspace):
     assert len(stored) == 1
     assert stored[0].storage_key.startswith("internal/")
     assert stored[0].checksum_sha256 == hashlib.sha256(PDF_BYTES).hexdigest()
-    assert workspace.attachment_storage.exists(
-        stored[0].storage_key, scope="internal"
-    )
+    assert workspace.attachment_storage.exists(stored[0].storage_key, scope="internal")
 
     listing = _list_internal(
         workspace.client,
@@ -284,7 +277,12 @@ def test_internal_attachment_upload_list_download_delete_lifecycle(workspace):
     assert download.status_code == 200, download.text
     assert download.content == PDF_BYTES
     assert download.headers["x-content-type-options"] == "nosniff"
+    assert download.headers["x-frame-options"] == "DENY"
+    assert download.headers["referrer-policy"] == "no-referrer"
     assert download.headers["cache-control"] == "private, no-store"
+    assert download.headers["content-security-policy"] == "default-src 'none'; sandbox"
+    assert download.headers["cross-origin-resource-policy"] == "same-origin"
+    assert len(download.headers.get_list("x-content-type-options")) == 1
     assert "attachment" in download.headers["content-disposition"]
     assert "internal/" not in str(download.headers)
 
@@ -297,9 +295,23 @@ def test_internal_attachment_upload_list_download_delete_lifecycle(workspace):
     )
     assert deleted.status_code == 204, deleted.text
     assert _stored_internal_attachments(workspace.session_factory, note_id) == []
-    assert not workspace.attachment_storage.exists(
-        stored[0].storage_key, scope="internal"
+    assert not workspace.attachment_storage.exists(stored[0].storage_key, scope="internal")
+
+
+def test_internal_upload_rejects_one_byte_over_limit(workspace):
+    content = b"%PDF-" + b"0" * ((10 * 1024 * 1024) - len(b"%PDF-") + 1)
+
+    response = _upload_internal(
+        workspace.client,
+        workspace.agent_headers,
+        workspace.ticket["id"],
+        workspace.note["id"],
+        "boundary.pdf",
+        content,
     )
+
+    assert response.status_code == 413, response.text
+    assert "10485760-byte limit" in response.text
 
 
 def test_internal_attachment_authorization_matrix(workspace):
@@ -447,9 +459,7 @@ def test_internal_upload_allowed_on_closed_ticket_but_delete_is_not(workspace):
 
 def test_internal_upload_does_not_update_ticket_updated_at(workspace):
     old_updated_at = datetime(2020, 1, 1, 0, 0, 0)
-    _set_ticket(
-        workspace.session_factory, workspace.ticket["id"], updated_at=old_updated_at
-    )
+    _set_ticket(workspace.session_factory, workspace.ticket["id"], updated_at=old_updated_at)
 
     response = _upload_internal(
         workspace.client,
@@ -461,7 +471,7 @@ def test_internal_upload_does_not_update_ticket_updated_at(workspace):
     )
     assert response.status_code == 201, response.text
     stored = _stored_ticket(workspace.session_factory, workspace.ticket["id"])
-    assert stored.updated_at == old_updated_at
+    assert as_naive_utc(stored.updated_at) == old_updated_at
 
 
 def test_internal_attachment_note_must_belong_to_ticket(workspace):
@@ -567,6 +577,20 @@ def test_internal_attachment_database_constraints_and_cascade(db_session):
         checksum_sha256="b" * 64,
     )
     db_session.add(wrong_scope)
+    with pytest.raises(IntegrityError):
+        db_session.commit()
+    db_session.rollback()
+
+    traversal = TicketInternalNoteAttachment(
+        internal_note=note,
+        uploaded_by=agent,
+        original_filename="traversal.pdf",
+        storage_key="internal/aa/../bb/" + "b" * 32,
+        content_type="application/pdf",
+        size_bytes=10,
+        checksum_sha256="d" * 64,
+    )
+    db_session.add(traversal)
     with pytest.raises(IntegrityError):
         db_session.commit()
     db_session.rollback()
