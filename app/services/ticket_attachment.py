@@ -25,9 +25,7 @@ from app.services.attachment_validation import store_upload
 logger = logging.getLogger(__name__)
 
 
-def _delete_stored_file(
-    storage: AttachmentStorage, storage_key: str, scope: str
-) -> None:
+def _delete_stored_file(storage: AttachmentStorage, storage_key: str, scope: str) -> None:
     try:
         storage.delete_key(storage_key, scope=scope)
     except AttachmentStorageError:
@@ -44,9 +42,7 @@ def create_attachment(
 ) -> TicketAttachment:
     ticket = ticket_service.get_ticket(db, ticket_id, user)
     if ticket.status == TicketStatus.CLOSED.value:
-        raise AttachmentClosedError(
-            "Closed tickets cannot receive new public attachments"
-        )
+        raise AttachmentClosedError("Closed tickets cannot receive new public attachments")
 
     message = None
     if message_id is not None:
@@ -127,9 +123,7 @@ def list_attachments(
     return list(db.scalars(statement).all())
 
 
-def get_attachment(
-    db: Session, ticket_id: int, attachment_id: int, user: User
-) -> TicketAttachment:
+def get_attachment(db: Session, ticket_id: int, attachment_id: int, user: User) -> TicketAttachment:
     ticket = ticket_service.get_ticket(db, ticket_id, user)
     attachment = db.scalar(
         select(TicketAttachment).where(
@@ -173,10 +167,7 @@ def delete_attachment(
 
     if ticket.status == TicketStatus.CLOSED.value:
         raise AttachmentClosedError("Closed tickets cannot have attachments deleted")
-    if (
-        attachment.uploaded_by_id != user.id
-        and user.role != UserRole.ADMIN.value
-    ):
+    if attachment.uploaded_by_id != user.id and user.role != UserRole.ADMIN.value:
         raise AttachmentForbiddenError(
             "Only the uploader or an administrator can delete this attachment"
         )

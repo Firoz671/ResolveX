@@ -124,9 +124,7 @@ def test_internal_note_body_must_not_be_blank(db_session):
     ticket = create_ticket(db_session, customer, category)
 
     for body in ("", "   "):
-        db_session.add(
-            TicketInternalNote(ticket=ticket, author=agent, body=body)
-        )
+        db_session.add(TicketInternalNote(ticket=ticket, author=agent, body=body))
         with pytest.raises(IntegrityError):
             db_session.commit()
         db_session.rollback()
@@ -192,9 +190,7 @@ def test_deleting_internal_note_author_is_restricted(db_session):
     agent = create_user(db_session, UserRole.AGENT, "agent@example.com")
     category = create_category(db_session)
     ticket = create_ticket(db_session, customer, category)
-    db_session.add(
-        TicketInternalNote(ticket=ticket, author=agent, body="Agent note")
-    )
+    db_session.add(TicketInternalNote(ticket=ticket, author=agent, body="Agent note"))
     db_session.commit()
 
     with pytest.raises(IntegrityError):

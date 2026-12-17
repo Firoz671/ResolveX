@@ -30,9 +30,7 @@ def create_message(
     ticket = ticket_service.get_ticket(db, ticket_id, author)
 
     if ticket.status == TicketStatus.CLOSED.value:
-        raise TicketClosedForMessagingError(
-            "Closed tickets cannot receive new messages"
-        )
+        raise TicketClosedForMessagingError("Closed tickets cannot receive new messages")
 
     now = datetime.now(timezone.utc)
     message = TicketMessage(

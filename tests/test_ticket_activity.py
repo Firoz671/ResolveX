@@ -14,9 +14,6 @@ from app.models import (
     TicketActivityVisibility,
     TicketAttachment,
     TicketCategory,
-    TicketInternalNote,
-    TicketInternalNoteAttachment,
-    TicketMessage,
     TicketStatus,
     User,
     UserRole,
@@ -208,9 +205,7 @@ def _stored_ticket(session_factory, ticket_id: int) -> Ticket:
 
 
 def _stored_files(storage) -> list:
-    return sorted(
-        path for path in storage.root.rglob("*") if path.is_file()
-    )
+    return sorted(path for path in storage.root.rglob("*") if path.is_file())
 
 
 def _set_ticket_state(session_factory, ticket_id: int, **values) -> None:
@@ -221,9 +216,7 @@ def _set_ticket_state(session_factory, ticket_id: int, **values) -> None:
         db.commit()
 
 
-def _set_activity_created_at(
-    session_factory, activity_id: int, created_at: datetime
-) -> None:
+def _set_activity_created_at(session_factory, activity_id: int, created_at: datetime) -> None:
     with session_factory() as db:
         activity = db.get(TicketActivity, activity_id)
         activity.created_at = created_at
@@ -310,9 +303,7 @@ def workspace(client, session_factory, attachment_storage):
         post_message=lambda ticket_id, headers, body: _post_message(
             client, headers, ticket_id, body
         ),
-        post_note=lambda ticket_id, headers, body: _post_note(
-            client, headers, ticket_id, body
-        ),
+        post_note=lambda ticket_id, headers, body: _post_note(client, headers, ticket_id, body),
         upload_public=lambda ticket_id, headers, **kwargs: _upload_public(
             client, headers, ticket_id, **kwargs
         ),
@@ -401,9 +392,7 @@ def test_agent_and_admin_see_assignment_history_and_real_actors(workspace):
     agent_response = workspace.list_activity(ticket["id"], workspace.agent_headers)
     assert agent_response.status_code == 200, agent_response.text
     assignment = [
-        event
-        for event in agent_response.json()
-        if event["event_type"] == "assignment_changed"
+        event for event in agent_response.json() if event["event_type"] == "assignment_changed"
     ]
     assert len(assignment) == 1
     assert assignment[0]["visibility"] == "internal"
@@ -417,21 +406,13 @@ def test_agent_and_admin_see_assignment_history_and_real_actors(workspace):
         "role": "admin",
     }
 
-    customer_response = workspace.list_activity(
-        ticket["id"], workspace.customer_headers
-    )
+    customer_response = workspace.list_activity(ticket["id"], workspace.customer_headers)
     assert customer_response.status_code == 200
-    assert all(
-        event["event_type"] != "assignment_changed"
-        for event in customer_response.json()
-    )
+    assert all(event["event_type"] != "assignment_changed" for event in customer_response.json())
 
     admin_response = workspace.list_activity(ticket["id"], workspace.admin_headers)
     assert admin_response.status_code == 200
-    assert any(
-        event["event_type"] == "assignment_changed"
-        for event in admin_response.json()
-    )
+    assert any(event["event_type"] == "assignment_changed" for event in admin_response.json())
 
 
 def test_internal_events_are_hidden_from_customers(workspace):
@@ -444,25 +425,16 @@ def test_internal_events_are_hidden_from_customers(workspace):
     assert note_response.status_code == 201, note_response.text
     note_id = note_response.json()["id"]
 
-    internal_upload = workspace.upload_internal(
-        ticket["id"], workspace.agent_headers, note_id
-    )
+    internal_upload = workspace.upload_internal(ticket["id"], workspace.agent_headers, note_id)
     assert internal_upload.status_code == 201, internal_upload.text
     internal_attachment_id = internal_upload.json()["id"]
 
-    message = workspace.post_message(
-        ticket["id"], workspace.customer_headers, "Any update?"
-    )
+    message = workspace.post_message(ticket["id"], workspace.customer_headers, "Any update?")
     assert message.status_code == 201, message.text
-    public_upload = workspace.upload_public(
-        ticket["id"], workspace.customer_headers
-    )
+    public_upload = workspace.upload_public(ticket["id"], workspace.customer_headers)
     assert public_upload.status_code == 201, public_upload.text
-    public_attachment_id = public_upload.json()["id"]
 
-    customer_response = workspace.list_activity(
-        ticket["id"], workspace.customer_headers
-    )
+    customer_response = workspace.list_activity(ticket["id"], workspace.customer_headers)
     assert customer_response.status_code == 200, customer_response.text
     customer_events = customer_response.json()
     customer_types = {event["event_type"] for event in customer_events}
@@ -487,9 +459,7 @@ def test_internal_events_are_hidden_from_customers(workspace):
         event for event in stored if event["event_type"] == "internal_note_created"
     )
     internal_attachment_event = next(
-        event
-        for event in stored
-        if event["event_type"] == "internal_attachment_uploaded"
+        event for event in stored if event["event_type"] == "internal_attachment_uploaded"
     )
     assert internal_note_event["details"] == {"internal_note_id": note_id}
     assert internal_attachment_event["details"] == {
@@ -515,9 +485,7 @@ def test_public_event_metadata_is_minimal_and_allowlisted(workspace):
         headers=workspace.admin_headers,
     )
     assert priority.status_code == 200, priority.text
-    message = workspace.post_message(
-        ticket["id"], workspace.customer_headers, "Please help"
-    )
+    message = workspace.post_message(ticket["id"], workspace.customer_headers, "Please help")
     assert message.status_code == 201, message.text
     upload = workspace.upload_public(
         ticket["id"],
@@ -551,9 +519,7 @@ def test_public_event_metadata_is_minimal_and_allowlisted(workspace):
         "from_priority": "medium",
         "to_priority": "high",
     }
-    assert by_type["public_message_created"]["details"] == {
-        "message_id": message.json()["id"]
-    }
+    assert by_type["public_message_created"]["details"] == {"message_id": message.json()["id"]}
     assert by_type["public_attachment_uploaded"]["details"] == {
         "attachment_id": attachment_id,
         "message_id": message.json()["id"],
@@ -563,9 +529,9 @@ def test_public_event_metadata_is_minimal_and_allowlisted(workspace):
         "message_id": message.json()["id"],
     }
     for event in stored:
-        assert set(event["details"]) == EVENT_DETAIL_KEYS[
-            TicketActivityEventType(event["event_type"])
-        ]
+        assert (
+            set(event["details"]) == EVENT_DETAIL_KEYS[TicketActivityEventType(event["event_type"])]
+        )
         assert "private-name.pdf" not in str(event["details"])
         assert "Please help" not in str(event["details"])
         assert "storage" not in str(event["details"]).lower()
@@ -587,8 +553,7 @@ def test_event_visibility_mapping_is_exact():
     }
 
     assert {
-        event_type: visibility.value
-        for event_type, visibility in EVENT_VISIBILITY.items()
+        event_type: visibility.value for event_type, visibility in EVENT_VISIBILITY.items()
     } == expected
 
 
@@ -697,12 +662,7 @@ def test_unknown_events_and_invalid_details_fail_closed(db_session):
             )
 
     db_session.rollback()
-    assert (
-        db_session.scalar(
-            select(func.count()).select_from(TicketActivity)
-        )
-        == 0
-    )
+    assert db_session.scalar(select(func.count()).select_from(TicketActivity)) == 0
 
 
 def test_activity_access_matrix(workspace):
@@ -711,33 +671,23 @@ def test_activity_access_matrix(workspace):
     own = workspace.list_activity(ticket["id"], workspace.customer_headers)
     assert own.status_code == 200
 
-    other_customer = workspace.list_activity(
-        ticket["id"], workspace.other_customer_headers
-    )
+    other_customer = workspace.list_activity(ticket["id"], workspace.other_customer_headers)
     assert other_customer.status_code == 404
 
-    unassigned_agent = workspace.list_activity(
-        ticket["id"], workspace.agent_headers
-    )
+    unassigned_agent = workspace.list_activity(ticket["id"], workspace.agent_headers)
     assert unassigned_agent.status_code == 404
 
     assert workspace.assign(ticket["id"], workspace.other_agent.id).status_code == 200
-    other_agents = workspace.list_activity(
-        ticket["id"], workspace.agent_headers
-    )
+    other_agents = workspace.list_activity(ticket["id"], workspace.agent_headers)
     assert other_agents.status_code == 404
 
-    assigned = workspace.list_activity(
-        ticket["id"], workspace.other_agent_headers
-    )
+    assigned = workspace.list_activity(ticket["id"], workspace.other_agent_headers)
     assert assigned.status_code == 200
 
     admin = workspace.list_activity(ticket["id"], workspace.admin_headers)
     assert admin.status_code == 200
 
-    unauthenticated = workspace.client.get(
-        f"/api/v1/tickets/{ticket['id']}/activity"
-    )
+    unauthenticated = workspace.client.get(f"/api/v1/tickets/{ticket['id']}/activity")
     assert unauthenticated.status_code == 401
 
 
@@ -753,9 +703,7 @@ def test_activity_is_oldest_first_with_stable_id_tiebreaker(workspace):
     assert len(stored) == 4
     same_time = datetime(2026, 5, 1, 12, 0, 0)
     for event in stored[:2]:
-        _set_activity_created_at(
-            workspace.session_factory, event["id"], same_time
-        )
+        _set_activity_created_at(workspace.session_factory, event["id"], same_time)
     _set_activity_created_at(
         workspace.session_factory, stored[2]["id"], datetime(2026, 5, 1, 13, 0, 0)
     )
@@ -765,43 +713,27 @@ def test_activity_is_oldest_first_with_stable_id_tiebreaker(workspace):
 
     response = workspace.list_activity(ticket["id"], workspace.customer_headers)
     assert response.status_code == 200, response.text
-    assert [event["id"] for event in response.json()] == [
-        event["id"] for event in stored
-    ]
+    assert [event["id"] for event in response.json()] == [event["id"] for event in stored]
 
 
 def test_customer_pagination_filters_internal_events_first(workspace):
     ticket = workspace.create_ticket()
-    first_message = workspace.post_message(
-        ticket["id"], workspace.customer_headers, "First public"
-    )
+    first_message = workspace.post_message(ticket["id"], workspace.customer_headers, "First public")
     assert first_message.status_code == 201
-    note = workspace.post_note(
-        ticket["id"], workspace.admin_headers, "Hidden middle"
-    )
+    note = workspace.post_note(ticket["id"], workspace.admin_headers, "Hidden middle")
     assert note.status_code == 201
     second_message = workspace.post_message(
         ticket["id"], workspace.customer_headers, "Second public"
     )
     assert second_message.status_code == 201
 
-    first_page = workspace.list_activity(
-        ticket["id"], workspace.customer_headers, skip=0, limit=1
-    )
-    second_page = workspace.list_activity(
-        ticket["id"], workspace.customer_headers, skip=1, limit=1
-    )
-    third_page = workspace.list_activity(
-        ticket["id"], workspace.customer_headers, skip=2, limit=1
-    )
-    beyond = workspace.list_activity(
-        ticket["id"], workspace.customer_headers, skip=3, limit=1
-    )
+    first_page = workspace.list_activity(ticket["id"], workspace.customer_headers, skip=0, limit=1)
+    second_page = workspace.list_activity(ticket["id"], workspace.customer_headers, skip=1, limit=1)
+    third_page = workspace.list_activity(ticket["id"], workspace.customer_headers, skip=2, limit=1)
+    beyond = workspace.list_activity(ticket["id"], workspace.customer_headers, skip=3, limit=1)
 
     assert first_page.status_code == 200
-    assert [event["event_type"] for event in first_page.json()] == [
-        "ticket_created"
-    ]
+    assert [event["event_type"] for event in first_page.json()] == ["ticket_created"]
     assert [event["details"] for event in second_page.json()] == [
         {"message_id": first_message.json()["id"]}
     ]
@@ -814,10 +746,7 @@ def test_customer_pagination_filters_internal_events_first(workspace):
         ticket["id"], workspace.admin_headers, skip=0, limit=100
     )
     assert agent_response.status_code == 200
-    assert any(
-        event["event_type"] == "internal_note_created"
-        for event in agent_response.json()
-    )
+    assert any(event["event_type"] == "internal_note_created" for event in agent_response.json())
 
 
 @pytest.mark.parametrize(
@@ -885,9 +814,7 @@ def test_invalid_operations_create_no_activity(workspace):
     assert invalid_payload.status_code == 422
 
     _set_ticket_state(workspace.session_factory, ticket["id"], status="closed")
-    closed_message = workspace.post_message(
-        ticket["id"], workspace.customer_headers, "Too late"
-    )
+    closed_message = workspace.post_message(ticket["id"], workspace.customer_headers, "Too late")
     assert closed_message.status_code == 409
 
     assert _event_count(workspace.session_factory, ticket["id"]) == baseline
@@ -896,9 +823,7 @@ def test_invalid_operations_create_no_activity(workspace):
 def test_noop_assignment_and_priority_create_no_activity(workspace):
     ticket = workspace.create_ticket()
     assert workspace.assign(ticket["id"], workspace.agent.id).status_code == 200
-    count_after_assignment = _event_count(
-        workspace.session_factory, ticket["id"]
-    )
+    count_after_assignment = _event_count(workspace.session_factory, ticket["id"])
 
     assert workspace.assign(ticket["id"], workspace.agent.id).status_code == 200
     assert _event_count(workspace.session_factory, ticket["id"]) == count_after_assignment
@@ -914,9 +839,7 @@ def test_noop_assignment_and_priority_create_no_activity(workspace):
     unassigned_ticket = workspace.create_ticket(title="Already unassigned")
     unassign = workspace.assign(unassigned_ticket["id"], None)
     assert unassign.status_code == 200
-    assert _event_count(
-        workspace.session_factory, unassigned_ticket["id"]
-    ) == 1
+    assert _event_count(workspace.session_factory, unassigned_ticket["id"]) == 1
 
 
 def test_activity_insertion_failure_rolls_back_ticket_operation(workspace, monkeypatch):
@@ -976,9 +899,7 @@ def test_public_attachment_upload_and_delete_consistency(workspace):
 
     stored = _event_dicts(workspace.session_factory, ticket["id"])
     upload_event = next(
-        event
-        for event in stored
-        if event["event_type"] == "public_attachment_uploaded"
+        event for event in stored if event["event_type"] == "public_attachment_uploaded"
     )
     assert upload_event["visibility"] == "public"
     assert upload_event["details"] == {
@@ -999,9 +920,7 @@ def test_public_attachment_upload_and_delete_consistency(workspace):
 
     stored = _event_dicts(workspace.session_factory, ticket["id"])
     delete_event = next(
-        event
-        for event in stored
-        if event["event_type"] == "public_attachment_deleted"
+        event for event in stored if event["event_type"] == "public_attachment_deleted"
     )
     assert delete_event["details"] == {
         "attachment_id": attachment_id,
@@ -1010,9 +929,7 @@ def test_public_attachment_upload_and_delete_consistency(workspace):
     assert "customer-file.pdf" not in str(delete_event["details"])
 
 
-def test_activity_insertion_failure_cleans_up_uploaded_file(
-    workspace, monkeypatch
-):
+def test_activity_insertion_failure_cleans_up_uploaded_file(workspace, monkeypatch):
     ticket = workspace.create_ticket()
     baseline = _event_count(workspace.session_factory, ticket["id"])
 
@@ -1025,10 +942,7 @@ def test_activity_insertion_failure_cleans_up_uploaded_file(
         workspace.upload_public(ticket["id"], workspace.customer_headers)
 
     with workspace.session_factory() as db:
-        assert (
-            db.scalar(select(func.count()).select_from(TicketAttachment))
-            == 0
-        )
+        assert db.scalar(select(func.count()).select_from(TicketAttachment)) == 0
     assert _stored_files(workspace.storage) == []
     assert _event_count(workspace.session_factory, ticket["id"]) == baseline
 
@@ -1039,16 +953,12 @@ def test_internal_note_and_attachment_activity_preserves_ticket_updated_at(
     ticket = workspace.create_ticket()
     before = _stored_ticket(workspace.session_factory, ticket["id"]).updated_at
 
-    note = workspace.post_note(
-        ticket["id"], workspace.admin_headers, "Internal follow-up"
-    )
+    note = workspace.post_note(ticket["id"], workspace.admin_headers, "Internal follow-up")
     assert note.status_code == 201, note.text
     after_note = _stored_ticket(workspace.session_factory, ticket["id"]).updated_at
     assert after_note == before
 
-    upload = workspace.upload_internal(
-        ticket["id"], workspace.admin_headers, note.json()["id"]
-    )
+    upload = workspace.upload_internal(ticket["id"], workspace.admin_headers, note.json()["id"])
     assert upload.status_code == 201, upload.text
     after_upload = _stored_ticket(workspace.session_factory, ticket["id"]).updated_at
     assert after_upload == before
@@ -1058,9 +968,7 @@ def test_internal_note_and_attachment_activity_preserves_ticket_updated_at(
     after_listing = _stored_ticket(workspace.session_factory, ticket["id"]).updated_at
     assert after_listing == before
 
-    message = workspace.post_message(
-        ticket["id"], workspace.customer_headers, "Public follow-up"
-    )
+    message = workspace.post_message(ticket["id"], workspace.customer_headers, "Public follow-up")
     assert message.status_code == 201
     after_message = _stored_ticket(workspace.session_factory, ticket["id"]).updated_at
     assert after_message > before
@@ -1125,9 +1033,7 @@ def test_model_defaults_json_and_relationships(db_session):
         ("ticket_created", "not_a_visibility"),
     ],
 )
-def test_model_rejects_invalid_event_type_and_visibility(
-    db_session, event_type, visibility
-):
+def test_model_rejects_invalid_event_type_and_visibility(db_session, event_type, visibility):
     customer = User(
         full_name="Constraint Customer",
         email=f"constraint-{event_type}@example.com",
@@ -1200,9 +1106,4 @@ def test_activity_foreign_keys_cascade_and_actor_restrict(db_session):
 
     db_session.delete(ticket)
     db_session.commit()
-    assert (
-        db_session.scalar(
-            select(func.count()).select_from(TicketActivity)
-        )
-        == 0
-    )
+    assert db_session.scalar(select(func.count()).select_from(TicketActivity)) == 0

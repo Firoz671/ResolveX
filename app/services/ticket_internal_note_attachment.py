@@ -23,18 +23,14 @@ from app.services.ticket_internal_note import get_staff_ticket
 logger = logging.getLogger(__name__)
 
 
-def _delete_stored_file(
-    storage: AttachmentStorage, storage_key: str, scope: str
-) -> None:
+def _delete_stored_file(storage: AttachmentStorage, storage_key: str, scope: str) -> None:
     try:
         storage.delete_key(storage_key, scope=scope)
     except AttachmentStorageError:
         logger.exception("Failed to delete stored attachment %s", storage_key)
 
 
-def _get_note(
-    db: Session, ticket_id: int, note_id: int, user: User
-) -> TicketInternalNote:
+def _get_note(db: Session, ticket_id: int, note_id: int, user: User) -> TicketInternalNote:
     ticket = get_staff_ticket(db, ticket_id, user)
     note = db.get(TicketInternalNote, note_id)
     if note is None or note.ticket_id != ticket.id:
@@ -143,9 +139,7 @@ def get_internal_note_attachment_for_download(
     user: User,
     storage: AttachmentStorage,
 ):
-    attachment = get_internal_note_attachment(
-        db, ticket_id, note_id, attachment_id, user
-    )
+    attachment = get_internal_note_attachment(db, ticket_id, note_id, attachment_id, user)
     path = storage.resolve_key(attachment.storage_key, scope="internal")
     return attachment, path
 
@@ -171,10 +165,7 @@ def delete_internal_note_attachment(
     ticket = get_staff_ticket(db, ticket_id, user)
     if ticket.status == TicketStatus.CLOSED.value:
         raise AttachmentClosedError("Closed tickets cannot have attachments deleted")
-    if (
-        attachment.uploaded_by_id != user.id
-        and user.role != UserRole.ADMIN.value
-    ):
+    if attachment.uploaded_by_id != user.id and user.role != UserRole.ADMIN.value:
         raise AttachmentForbiddenError(
             "Only the uploader or an administrator can delete this attachment"
         )

@@ -31,35 +31,19 @@ EVENT_VISIBILITY: dict[TicketActivityEventType, TicketActivityVisibility] = {
     TicketActivityEventType.INTERNAL_NOTE_CREATED: TicketActivityVisibility.INTERNAL,
     TicketActivityEventType.PUBLIC_ATTACHMENT_UPLOADED: TicketActivityVisibility.PUBLIC,
     TicketActivityEventType.PUBLIC_ATTACHMENT_DELETED: TicketActivityVisibility.PUBLIC,
-    TicketActivityEventType.INTERNAL_ATTACHMENT_UPLOADED: (
-        TicketActivityVisibility.INTERNAL
-    ),
-    TicketActivityEventType.INTERNAL_ATTACHMENT_DELETED: (
-        TicketActivityVisibility.INTERNAL
-    ),
+    TicketActivityEventType.INTERNAL_ATTACHMENT_UPLOADED: (TicketActivityVisibility.INTERNAL),
+    TicketActivityEventType.INTERNAL_ATTACHMENT_DELETED: (TicketActivityVisibility.INTERNAL),
 }
 
 EVENT_DETAIL_KEYS: dict[TicketActivityEventType, frozenset[str]] = {
     TicketActivityEventType.TICKET_CREATED: frozenset({"category_id"}),
-    TicketActivityEventType.STATUS_CHANGED: frozenset(
-        {"from_status", "to_status"}
-    ),
-    TicketActivityEventType.PRIORITY_CHANGED: frozenset(
-        {"from_priority", "to_priority"}
-    ),
-    TicketActivityEventType.ASSIGNMENT_CHANGED: frozenset(
-        {"from_agent_id", "to_agent_id"}
-    ),
+    TicketActivityEventType.STATUS_CHANGED: frozenset({"from_status", "to_status"}),
+    TicketActivityEventType.PRIORITY_CHANGED: frozenset({"from_priority", "to_priority"}),
+    TicketActivityEventType.ASSIGNMENT_CHANGED: frozenset({"from_agent_id", "to_agent_id"}),
     TicketActivityEventType.PUBLIC_MESSAGE_CREATED: frozenset({"message_id"}),
-    TicketActivityEventType.INTERNAL_NOTE_CREATED: frozenset(
-        {"internal_note_id"}
-    ),
-    TicketActivityEventType.PUBLIC_ATTACHMENT_UPLOADED: frozenset(
-        {"attachment_id", "message_id"}
-    ),
-    TicketActivityEventType.PUBLIC_ATTACHMENT_DELETED: frozenset(
-        {"attachment_id", "message_id"}
-    ),
+    TicketActivityEventType.INTERNAL_NOTE_CREATED: frozenset({"internal_note_id"}),
+    TicketActivityEventType.PUBLIC_ATTACHMENT_UPLOADED: frozenset({"attachment_id", "message_id"}),
+    TicketActivityEventType.PUBLIC_ATTACHMENT_DELETED: frozenset({"attachment_id", "message_id"}),
     TicketActivityEventType.INTERNAL_ATTACHMENT_UPLOADED: frozenset(
         {"attachment_id", "internal_note_id"}
     ),
@@ -74,9 +58,7 @@ _PRIORITY_VALUES = frozenset(priority.value for priority in TicketPriority)
 
 def _positive_int(value: Any, field: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-        raise TicketActivityDetailsError(
-            f"Activity detail '{field}' must be a positive integer"
-        )
+        raise TicketActivityDetailsError(f"Activity detail '{field}' must be a positive integer")
     return value
 
 
@@ -88,9 +70,7 @@ def _optional_positive_int(value: Any, field: str) -> int | None:
 
 def _enum_value(value: Any, allowed: frozenset[str], field: str) -> str:
     if not isinstance(value, str) or value not in allowed:
-        raise TicketActivityDetailsError(
-            f"Activity detail '{field}' is not a valid value"
-        )
+        raise TicketActivityDetailsError(f"Activity detail '{field}' is not a valid value")
     return value
 
 
@@ -111,16 +91,12 @@ def validate_activity_details(
     normalized = dict(details)
 
     if event_type is TicketActivityEventType.TICKET_CREATED:
-        normalized["category_id"] = _positive_int(
-            normalized["category_id"], "category_id"
-        )
+        normalized["category_id"] = _positive_int(normalized["category_id"], "category_id")
     elif event_type is TicketActivityEventType.STATUS_CHANGED:
         normalized["from_status"] = _enum_value(
             normalized["from_status"], _STATUS_VALUES, "from_status"
         )
-        normalized["to_status"] = _enum_value(
-            normalized["to_status"], _STATUS_VALUES, "to_status"
-        )
+        normalized["to_status"] = _enum_value(normalized["to_status"], _STATUS_VALUES, "to_status")
         if normalized["from_status"] == normalized["to_status"]:
             raise TicketActivityDetailsError(
                 "Status change details must contain different statuses"
@@ -140,27 +116,16 @@ def validate_activity_details(
         normalized["from_agent_id"] = _optional_positive_int(
             normalized["from_agent_id"], "from_agent_id"
         )
-        normalized["to_agent_id"] = _optional_positive_int(
-            normalized["to_agent_id"], "to_agent_id"
-        )
-        if (
-            normalized["from_agent_id"] is None
-            and normalized["to_agent_id"] is None
-        ):
-            raise TicketActivityDetailsError(
-                "Assignment change details must include an agent"
-            )
+        normalized["to_agent_id"] = _optional_positive_int(normalized["to_agent_id"], "to_agent_id")
+        if normalized["from_agent_id"] is None and normalized["to_agent_id"] is None:
+            raise TicketActivityDetailsError("Assignment change details must include an agent")
         if (
             normalized["from_agent_id"] is not None
             and normalized["from_agent_id"] == normalized["to_agent_id"]
         ):
-            raise TicketActivityDetailsError(
-                "Assignment change details must describe a change"
-            )
+            raise TicketActivityDetailsError("Assignment change details must describe a change")
     elif event_type is TicketActivityEventType.PUBLIC_MESSAGE_CREATED:
-        normalized["message_id"] = _positive_int(
-            normalized["message_id"], "message_id"
-        )
+        normalized["message_id"] = _positive_int(normalized["message_id"], "message_id")
     elif event_type is TicketActivityEventType.INTERNAL_NOTE_CREATED:
         normalized["internal_note_id"] = _positive_int(
             normalized["internal_note_id"], "internal_note_id"
@@ -169,19 +134,13 @@ def validate_activity_details(
         TicketActivityEventType.PUBLIC_ATTACHMENT_UPLOADED,
         TicketActivityEventType.PUBLIC_ATTACHMENT_DELETED,
     ):
-        normalized["attachment_id"] = _positive_int(
-            normalized["attachment_id"], "attachment_id"
-        )
-        normalized["message_id"] = _optional_positive_int(
-            normalized["message_id"], "message_id"
-        )
+        normalized["attachment_id"] = _positive_int(normalized["attachment_id"], "attachment_id")
+        normalized["message_id"] = _optional_positive_int(normalized["message_id"], "message_id")
     elif event_type in (
         TicketActivityEventType.INTERNAL_ATTACHMENT_UPLOADED,
         TicketActivityEventType.INTERNAL_ATTACHMENT_DELETED,
     ):
-        normalized["attachment_id"] = _positive_int(
-            normalized["attachment_id"], "attachment_id"
-        )
+        normalized["attachment_id"] = _positive_int(normalized["attachment_id"], "attachment_id")
         normalized["internal_note_id"] = _positive_int(
             normalized["internal_note_id"], "internal_note_id"
         )
@@ -207,15 +166,12 @@ def record_activity(
     try:
         normalized_event_type = TicketActivityEventType(event_type)
     except ValueError as exc:
-        raise TicketActivityError(
-            f"Unknown ticket activity event type: {event_type!r}"
-        ) from exc
+        raise TicketActivityError(f"Unknown ticket activity event type: {event_type!r}") from exc
 
     visibility = EVENT_VISIBILITY.get(normalized_event_type)
     if visibility is None:
         raise TicketActivityError(
-            f"No visibility is configured for event type "
-            f"'{normalized_event_type.value}'"
+            f"No visibility is configured for event type '{normalized_event_type.value}'"
         )
 
     if isinstance(ticket_id, bool) or not isinstance(ticket_id, int) or ticket_id <= 0:
@@ -223,9 +179,7 @@ def record_activity(
     if actor is None or actor.id is None:
         raise TicketActivityError("Ticket activity must reference an actor")
 
-    validated_details = validate_activity_details(
-        normalized_event_type, details
-    )
+    validated_details = validate_activity_details(normalized_event_type, details)
 
     activity = TicketActivity(
         ticket_id=ticket_id,
@@ -252,9 +206,7 @@ def list_activity(
 
     ticket = ticket_service.get_ticket(db, ticket_id, user)
 
-    statement = select(TicketActivity).where(
-        TicketActivity.ticket_id == ticket.id
-    )
+    statement = select(TicketActivity).where(TicketActivity.ticket_id == ticket.id)
     if user.role == UserRole.CUSTOMER.value:
         statement = statement.where(
             TicketActivity.visibility == TicketActivityVisibility.PUBLIC.value

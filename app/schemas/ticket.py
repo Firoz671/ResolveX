@@ -25,27 +25,18 @@ class TicketListQuery(BaseModel):
     search: str | None = Field(
         default=None,
         description=(
-            "Case-insensitive substring match against ticket number, title "
-            "and description."
+            "Case-insensitive substring match against ticket number, title and description."
         ),
     )
     status: TicketStatus | None = Field(default=None, description="Filter by status.")
-    priority: TicketPriority | None = Field(
-        default=None, description="Filter by priority."
-    )
-    category_id: int | None = Field(
-        default=None, gt=0, description="Filter by ticket category."
-    )
+    priority: TicketPriority | None = Field(default=None, description="Filter by priority.")
+    category_id: int | None = Field(default=None, gt=0, description="Filter by ticket category.")
     assigned_agent_id: int | None = Field(
         default=None,
         ge=0,
-        description=(
-            "Filter by assigned agent. Use 0 to return unassigned tickets."
-        ),
+        description=("Filter by assigned agent. Use 0 to return unassigned tickets."),
     )
-    customer_id: int | None = Field(
-        default=None, gt=0, description="Filter by ticket customer."
-    )
+    customer_id: int | None = Field(default=None, gt=0, description="Filter by ticket customer.")
     date_from: date | None = Field(
         default=None,
         description="Include tickets created on or after this UTC date.",
@@ -57,9 +48,7 @@ class TicketListQuery(BaseModel):
     sort_by: TicketSortField = Field(
         default=TicketSortField.CREATED_AT, description="Field used for sorting."
     )
-    sort_order: TicketSortOrder = Field(
-        default=TicketSortOrder.DESC, description="Sort direction."
-    )
+    sort_order: TicketSortOrder = Field(default=TicketSortOrder.DESC, description="Sort direction.")
     skip: int = Field(default=0, ge=0)
     limit: int = Field(default=20, ge=1, le=100)
 
@@ -92,9 +81,7 @@ class TicketUpdate(BaseModel):
     @model_validator(mode="after")
     def validate_update_fields(self) -> "TicketUpdate":
         if not self.model_fields_set:
-            raise ValueError(
-                "At least one of title, description or category_id must be provided"
-            )
+            raise ValueError("At least one of title, description or category_id must be provided")
 
         for field_name in ("title", "description", "category_id"):
             if field_name in self.model_fields_set and getattr(self, field_name) is None:

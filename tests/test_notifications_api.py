@@ -54,9 +54,7 @@ def _create_user(
 
 def _create_category(session_factory) -> TicketCategory:
     with session_factory() as db:
-        category = TicketCategory(
-            name="Technical Support", description="Technical support tickets"
-        )
+        category = TicketCategory(name="Technical Support", description="Technical support tickets")
         db.add(category)
         db.commit()
         db.refresh(category)
@@ -117,15 +115,11 @@ def _post_note(client, headers, ticket_id: int, body: str):
 
 
 def _list_notifications(client, headers, **params):
-    return client.get(
-        "/api/v1/notifications", params=params, headers=headers
-    )
+    return client.get("/api/v1/notifications", params=params, headers=headers)
 
 
 def _unread_count(client, headers) -> int:
-    response = client.get(
-        "/api/v1/notifications/unread-count", headers=headers
-    )
+    response = client.get("/api/v1/notifications/unread-count", headers=headers)
     assert response.status_code == 200, response.text
     return response.json()["unread_count"]
 
@@ -148,13 +142,9 @@ def _notification_ids_for(
             .order_by(TicketActivity.created_at.desc(), TicketActivity.id.desc())
         )
         if ticket_id is not None:
-            statement = statement.where(
-                TicketActivity.ticket_id == ticket_id
-            )
+            statement = statement.where(TicketActivity.ticket_id == ticket_id)
         if event_type is not None:
-            statement = statement.where(
-                TicketActivity.event_type == event_type
-            )
+            statement = statement.where(TicketActivity.event_type == event_type)
         return list(db.scalars(statement).all())
 
 
@@ -236,9 +226,7 @@ def workspace(client, session_factory):
         create_ticket=lambda title="Unable to log in": _create_ticket(
             client, headers["customer"], category.id, title
         ),
-        assign=lambda ticket_id, agent_id: _assign(
-            client, headers["admin"], ticket_id, agent_id
-        ),
+        assign=lambda ticket_id, agent_id: _assign(client, headers["admin"], ticket_id, agent_id),
         post_message=lambda ticket_id, actor, body: _post_message(
             client, headers[actor], ticket_id, body
         ),
@@ -252,9 +240,7 @@ def test_notifications_require_authentication(client):
     assert client.get("/api/v1/notifications").status_code == 401
     assert client.get("/api/v1/notifications/unread-count").status_code == 401
     assert client.patch("/api/v1/notifications/read-all").status_code == 401
-    assert (
-        client.patch("/api/v1/notifications/1/read").status_code == 401
-    )
+    assert client.patch("/api/v1/notifications/1/read").status_code == 401
 
 
 def test_own_inbox_isolation(workspace):
@@ -262,22 +248,16 @@ def test_own_inbox_isolation(workspace):
     workspace.assign(ticket["id"], workspace.agent.id)
     workspace.post_message(ticket["id"], "customer", "A message for the agent")
 
-    admin_response = _list_notifications(
-        workspace.client, workspace.headers["admin"]
-    )
+    admin_response = _list_notifications(workspace.client, workspace.headers["admin"])
     assert admin_response.status_code == 200, admin_response.text
     admin_data = admin_response.json()
     assert {item["event_type"] for item in admin_data} == {"ticket_created"}
     assert all(
-        item["id"] in _notification_ids_for(
-            workspace.session_factory, workspace.admin.id
-        )
+        item["id"] in _notification_ids_for(workspace.session_factory, workspace.admin.id)
         for item in admin_data
     )
 
-    other_customer = _list_notifications(
-        workspace.client, workspace.headers["other_customer"]
-    )
+    other_customer = _list_notifications(workspace.client, workspace.headers["other_customer"])
     assert other_customer.status_code == 200
     assert other_customer.json() == []
 
@@ -287,22 +267,16 @@ def test_own_inbox_isolation(workspace):
         ticket_id=ticket["id"],
     ).json()
     agent_notification_ids = {item["id"] for item in agent_data}
-    assert agent_notification_ids.isdisjoint(
-        {item["id"] for item in admin_data}
-    )
+    assert agent_notification_ids.isdisjoint({item["id"] for item in admin_data})
 
 
 def test_customer_response_shape_and_staff_actor_masking(workspace):
     ticket = workspace.create_ticket()
     workspace.assign(ticket["id"], workspace.agent.id)
-    workspace.post_message(
-        ticket["id"], "admin", "ADMIN_PUBLIC_REPLY_BODY"
-    )
+    workspace.post_message(ticket["id"], "admin", "ADMIN_PUBLIC_REPLY_BODY")
     workspace.post_note(ticket["id"], "admin", "INTERNAL_NOTE_BODY")
 
-    response = _list_notifications(
-        workspace.client, workspace.headers["customer"]
-    )
+    response = _list_notifications(workspace.client, workspace.headers["customer"])
     assert response.status_code == 200, response.text
     data = response.json()
 
@@ -357,9 +331,7 @@ def test_staff_see_actual_actor(workspace):
 def test_customer_cannot_see_seeded_internal_note_notification(workspace):
     ticket = workspace.create_ticket()
     workspace.assign(ticket["id"], workspace.agent.id)
-    note = workspace.post_note(
-        ticket["id"], "admin", "CUSTOMER_MUST_NEVER_SEE_THIS"
-    )
+    note = workspace.post_note(ticket["id"], "admin", "CUSTOMER_MUST_NEVER_SEE_THIS")
 
     with workspace.session_factory() as db:
         activities = db.scalars(
@@ -369,9 +341,7 @@ def test_customer_cannot_see_seeded_internal_note_notification(workspace):
             )
         ).all()
         activity = next(
-            item
-            for item in activities
-            if item.details["internal_note_id"] == note["id"]
+            item for item in activities if item.details["internal_note_id"] == note["id"]
         )
         notification = TicketNotification(
             recipient_id=workspace.customer.id,
@@ -382,9 +352,7 @@ def test_customer_cannot_see_seeded_internal_note_notification(workspace):
         db.refresh(notification)
         seeded_id = notification.id
 
-    response = _list_notifications(
-        workspace.client, workspace.headers["customer"]
-    )
+    response = _list_notifications(workspace.client, workspace.headers["customer"])
     assert response.status_code == 200
     assert response.json() == []
     assert _unread_count(workspace.client, workspace.headers["customer"]) == 0
@@ -409,9 +377,7 @@ def test_customer_cannot_see_seeded_internal_note_notification(workspace):
 def test_admin_sees_internal_note_notification_without_note_text(workspace):
     ticket = workspace.create_ticket()
     workspace.assign(ticket["id"], workspace.agent.id)
-    workspace.post_note(
-        ticket["id"], "admin", "ADMIN_INTERNAL_NOTE_SECRET"
-    )
+    workspace.post_note(ticket["id"], "admin", "ADMIN_INTERNAL_NOTE_SECRET")
 
     response = _list_notifications(
         workspace.client,
@@ -486,10 +452,7 @@ def test_agent_loses_access_after_reassignment(workspace):
     assert read_all.json() == {"updated": 0}
 
     with workspace.session_factory() as db:
-        assert (
-            db.get(TicketNotification, old_notification_ids[0]).read_at
-            is None
-        )
+        assert db.get(TicketNotification, old_notification_ids[0]).read_at is None
 
     new_agent_data = _list_notifications(
         workspace.client,
@@ -501,7 +464,7 @@ def test_agent_loses_access_after_reassignment(workspace):
 
 
 def test_admin_cannot_read_another_users_notification(workspace):
-    ticket = workspace.create_ticket()
+    workspace.create_ticket()
     other_admin_notifications = _notification_ids_for(
         workspace.session_factory, workspace.second_admin.id
     )
@@ -513,17 +476,11 @@ def test_admin_cannot_read_another_users_notification(workspace):
     )
     assert response.status_code == 404
 
-    admin_data = _list_notifications(
-        workspace.client, workspace.headers["admin"]
-    ).json()
-    assert other_admin_notifications[0] not in {
-        item["id"] for item in admin_data
-    }
+    admin_data = _list_notifications(workspace.client, workspace.headers["admin"]).json()
+    assert other_admin_notifications[0] not in {item["id"] for item in admin_data}
 
     with workspace.session_factory() as db:
-        notification = db.get(
-            TicketNotification, other_admin_notifications[0]
-        )
+        notification = db.get(TicketNotification, other_admin_notifications[0])
         assert notification.read_at is None
 
 
@@ -531,9 +488,7 @@ def test_ordering_pagination_and_tiebreaker(workspace):
     ticket = workspace.create_ticket()
     workspace.assign(ticket["id"], workspace.agent.id)
     for index in range(3):
-        workspace.post_message(
-            ticket["id"], "customer", f"Message {index}"
-        )
+        workspace.post_message(ticket["id"], "customer", f"Message {index}")
 
     fixed_time = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
     _set_activity_time(
@@ -581,18 +536,14 @@ def test_ordering_pagination_and_tiebreaker(workspace):
         {"event_type": "priority_changed"},
         {"unknown": "value"},
     ):
-        invalid = _list_notifications(
-            workspace.client, workspace.headers["agent"], **params
-        )
+        invalid = _list_notifications(workspace.client, workspace.headers["agent"], **params)
         assert invalid.status_code == 422, (params, invalid.text)
 
 
 def test_filters_by_read_state_ticket_and_event(workspace):
     first_ticket = workspace.create_ticket(title="First ticket")
     workspace.assign(first_ticket["id"], workspace.agent.id)
-    workspace.post_message(
-        first_ticket["id"], "customer", "First ticket message"
-    )
+    workspace.post_message(first_ticket["id"], "customer", "First ticket message")
 
     second_ticket = workspace.create_ticket(title="Second ticket")
     workspace.assign(second_ticket["id"], workspace.agent.id)
@@ -608,9 +559,7 @@ def test_filters_by_read_state_ticket_and_event(workspace):
         workspace.headers["agent"],
         ticket_id=first_ticket["id"],
     ).json()
-    assert all(
-        item["ticket_id"] == first_ticket["id"] for item in first_ticket_data
-    )
+    assert all(item["ticket_id"] == first_ticket["id"] for item in first_ticket_data)
     assert {item["event_type"] for item in first_ticket_data} == {
         "assignment_changed",
         "public_message_created",
@@ -660,9 +609,7 @@ def test_unread_count_and_idempotent_mark_read(workspace):
     workspace.post_message(ticket["id"], "customer", "Unread message")
 
     assert _unread_count(workspace.client, workspace.headers["agent"]) == 2
-    notification_ids = _notification_ids_for(
-        workspace.session_factory, workspace.agent.id
-    )
+    notification_ids = _notification_ids_for(workspace.session_factory, workspace.agent.id)
     target_id = notification_ids[0]
 
     first_read = workspace.client.patch(
@@ -714,10 +661,7 @@ def test_mark_all_read_is_scoped_to_caller(workspace):
             .options(selectinload(TicketNotification.activity))
         ).all()
         assert customer_notifications
-        assert all(
-            notification.read_at is None
-            for notification in customer_notifications
-        )
+        assert all(notification.read_at is None for notification in customer_notifications)
 
     unknown = workspace.client.patch(
         "/api/v1/notifications/999999/read",
@@ -727,10 +671,8 @@ def test_mark_all_read_is_scoped_to_caller(workspace):
 
 
 def test_read_all_does_not_mark_another_users_notifications(workspace):
-    ticket = workspace.create_ticket()
-    admin_notifications = _notification_ids_for(
-        workspace.session_factory, workspace.admin.id
-    )
+    workspace.create_ticket()
+    admin_notifications = _notification_ids_for(workspace.session_factory, workspace.admin.id)
     assert admin_notifications
 
     response = workspace.client.patch(
@@ -741,13 +683,8 @@ def test_read_all_does_not_mark_another_users_notifications(workspace):
     assert response.json() == {"updated": 1}
 
     with workspace.session_factory() as db:
-        assert (
-            db.get(TicketNotification, admin_notifications[0]).read_at
-            is None
-        )
+        assert db.get(TicketNotification, admin_notifications[0]).read_at is None
         second_admin_notifications = _notification_ids_for(
             workspace.session_factory, workspace.second_admin.id
         )
-        assert db.get(
-            TicketNotification, second_admin_notifications[0]
-        ).read_at is not None
+        assert db.get(TicketNotification, second_admin_notifications[0]).read_at is not None

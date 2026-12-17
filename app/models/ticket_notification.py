@@ -35,14 +35,10 @@ class TicketNotification(Base):
         nullable=False,
         index=True,
     )
-    read_at: Mapped[Optional[datetime]] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
+    read_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
     recipient: Mapped["User"] = relationship(
         back_populates="received_notifications",
         foreign_keys=[recipient_id],
     )
-    activity: Mapped["TicketActivity"] = relationship(
-        back_populates="notifications"
-    )
+    activity: Mapped["TicketActivity"] = relationship(back_populates="notifications")

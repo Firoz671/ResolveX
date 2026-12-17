@@ -1,0 +1,17 @@
+-c requirements.txt
+-r requirements.in
+
+# Test dependencies
+pytest
+pytest-cov
+httpx
+
+# Code quality and security tooling
+ruff
+mypy
+bandit
+pip-audit
+pre-commit
+
+# Dependency lock generation
+uv

@@ -1,0 +1,45 @@
+minimum_pre_commit_version: "4.0.0"
+default_install_hook_types:
+  - pre-commit
+  - pre-push
+
+repos:
+  - repo: local
+    hooks:
+      - id: ruff-check
+        name: ruff check
+        entry: ruff check --force-exclude
+        language: system
+        types_or: [python, pyi]
+        exclude: ^migrations/
+        require_serial: true
+
+      - id: ruff-format
+        name: ruff format
+        entry: ruff format --force-exclude
+        language: system
+        types_or: [python, pyi]
+        exclude: ^migrations/
+        require_serial: true
+
+      - id: bandit
+        name: bandit
+        entry: bandit -c pyproject.toml -q -r app
+        language: system
+        files: ^app/.*\.py$
+        pass_filenames: false
+
+      - id: mypy
+        name: mypy
+        entry: mypy app
+        language: system
+        files: ^app/.*\.py$
+        pass_filenames: false
+        stages: [pre-push]
+
+      - id: pip-audit
+        name: pip-audit
+        entry: pip-audit --strict --require-hashes -r requirements.txt
+        language: system
+        pass_filenames: false
+        stages: [manual]

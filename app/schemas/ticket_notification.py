@@ -24,12 +24,8 @@ class NotificationListQuery(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    is_read: bool | None = Field(
-        default=None, description="Filter by read state."
-    )
-    ticket_id: int | None = Field(
-        default=None, gt=0, description="Filter by ticket."
-    )
+    is_read: bool | None = Field(default=None, description="Filter by read state.")
+    ticket_id: int | None = Field(default=None, gt=0, description="Filter by ticket.")
     event_type: NotificationEventType | None = Field(
         default=None, description="Filter by notification event type."
     )
@@ -74,10 +70,7 @@ def build_ticket_notification_read(
     activity = notification.activity
     actor = activity.actor
 
-    if (
-        viewer.role == UserRole.CUSTOMER.value
-        and actor.role in _STAFF_ROLES
-    ):
+    if viewer.role == UserRole.CUSTOMER.value and actor.role in _STAFF_ROLES:
         actor_read = TicketNotificationActorRead(
             id=None,
             full_name=SUPPORT_TEAM_DISPLAY_NAME,

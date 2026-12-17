@@ -111,9 +111,7 @@ def test_expired_access_token_is_rejected(client):
         headers={"Authorization": f"Bearer {token}"},
     )
     user_id = profile.json()["id"]
-    expired = create_access_token(
-        subject=str(user_id), expires_delta=timedelta(seconds=-1)
-    )
+    expired = create_access_token(subject=str(user_id), expires_delta=timedelta(seconds=-1))
 
     response = client.get(
         "/api/v1/tickets",
@@ -150,9 +148,7 @@ def test_token_with_invalid_subject_is_rejected(client, subject):
     assert response.status_code == 401
 
 
-def test_inactive_user_cannot_log_in_or_use_an_existing_token(
-    client, session_factory
-):
+def test_inactive_user_cannot_log_in_or_use_an_existing_token(client, session_factory):
     register_customer(client)
     token = login_customer(client).json()["access_token"]
     profile = client.get(

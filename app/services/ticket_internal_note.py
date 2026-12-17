@@ -29,9 +29,7 @@ class TicketInternalNoteTicketNotFoundError(TicketInternalNoteError):
 def get_staff_ticket(db: Session, ticket_id: int, user: User) -> Ticket:
     """Resolve a ticket for a staff member without exposing foreign tickets."""
     if not user.is_active:
-        raise TicketInternalNoteInactiveUserError(
-            "Inactive users cannot access internal notes"
-        )
+        raise TicketInternalNoteInactiveUserError("Inactive users cannot access internal notes")
     if user.role not in (UserRole.ADMIN.value, UserRole.AGENT.value):
         raise TicketInternalNoteStaffRequiredError(
             "Only administrators and agents can access internal notes"

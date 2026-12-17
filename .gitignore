@@ -12,6 +12,7 @@ __pycache__/
 *.sqlite3
 storage/
 .coverage
+coverage.xml
 htmlcov/
 .idea/
 .vscode/

@@ -23,12 +23,9 @@ def list_notifications(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    notifications = ticket_notification_service.list_notifications(
-        db, current_user, filters
-    )
+    notifications = ticket_notification_service.list_notifications(db, current_user, filters)
     return [
-        build_ticket_notification_read(notification, current_user)
-        for notification in notifications
+        build_ticket_notification_read(notification, current_user) for notification in notifications
     ]
 
 
@@ -38,9 +35,7 @@ def get_unread_notification_count(
     current_user: User = Depends(get_current_user),
 ):
     return NotificationUnreadCountRead(
-        unread_count=ticket_notification_service.unread_notification_count(
-            db, current_user
-        )
+        unread_count=ticket_notification_service.unread_notification_count(db, current_user)
     )
 
 
@@ -50,9 +45,7 @@ def mark_all_notifications_read(
     current_user: User = Depends(get_current_user),
 ):
     return NotificationReadAllResult(
-        updated=ticket_notification_service.mark_all_notifications_read(
-            db, current_user
-        )
+        updated=ticket_notification_service.mark_all_notifications_read(db, current_user)
     )
 
 
@@ -70,8 +63,6 @@ def mark_notification_read(
             db, notification_id, current_user
         )
     except ticket_notification_service.TicketNotificationNotFoundError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)
-        ) from exc
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
     return build_ticket_notification_read(notification, current_user)

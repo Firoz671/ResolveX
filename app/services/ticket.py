@@ -65,15 +65,9 @@ class InvalidTicketStatusTransitionError(TicketError):
 # Valid lifecycle moves. Closed tickets are terminal.
 ALLOWED_STATUS_TRANSITIONS: dict[TicketStatus, frozenset[TicketStatus]] = {
     TicketStatus.OPEN: frozenset({TicketStatus.IN_PROGRESS}),
-    TicketStatus.IN_PROGRESS: frozenset(
-        {TicketStatus.PENDING, TicketStatus.RESOLVED}
-    ),
-    TicketStatus.PENDING: frozenset(
-        {TicketStatus.IN_PROGRESS, TicketStatus.RESOLVED}
-    ),
-    TicketStatus.RESOLVED: frozenset(
-        {TicketStatus.CLOSED, TicketStatus.IN_PROGRESS}
-    ),
+    TicketStatus.IN_PROGRESS: frozenset({TicketStatus.PENDING, TicketStatus.RESOLVED}),
+    TicketStatus.PENDING: frozenset({TicketStatus.IN_PROGRESS, TicketStatus.RESOLVED}),
+    TicketStatus.RESOLVED: frozenset({TicketStatus.CLOSED, TicketStatus.IN_PROGRESS}),
     TicketStatus.CLOSED: frozenset(),
 }
 
@@ -143,9 +137,7 @@ def _validate_filter_scope(filters: TicketListQuery, user: User) -> None:
         and filters.assigned_agent_id is not None
         and filters.assigned_agent_id != user.id
     ):
-        raise TicketFilterForbiddenError(
-            "Agents can only filter tickets assigned to themselves"
-        )
+        raise TicketFilterForbiddenError("Agents can only filter tickets assigned to themselves")
 
 
 def _apply_ticket_filters(statement, filters: TicketListQuery):
@@ -169,9 +161,7 @@ def _apply_ticket_filters(statement, filters: TicketListQuery):
         if filters.assigned_agent_id == 0:
             statement = statement.where(Ticket.assigned_agent_id.is_(None))
         else:
-            statement = statement.where(
-                Ticket.assigned_agent_id == filters.assigned_agent_id
-            )
+            statement = statement.where(Ticket.assigned_agent_id == filters.assigned_agent_id)
     if filters.customer_id is not None:
         statement = statement.where(Ticket.customer_id == filters.customer_id)
     if filters.date_from is not None:
@@ -259,13 +249,9 @@ def list_tickets(
 
     sort_expression = _SORT_EXPRESSIONS[query.sort_by]
     if query.sort_order is TicketSortOrder.ASC:
-        statement = statement.order_by(
-            sort_expression.asc(), Ticket.id.asc()
-        )
+        statement = statement.order_by(sort_expression.asc(), Ticket.id.asc())
     else:
-        statement = statement.order_by(
-            sort_expression.desc(), Ticket.id.desc()
-        )
+        statement = statement.order_by(sort_expression.desc(), Ticket.id.desc())
 
     statement = statement.offset(query.skip).limit(query.limit)
     return list(db.scalars(statement).all())
@@ -275,9 +261,7 @@ def get_ticket(db: Session, ticket_id: int, user: User) -> Ticket:
     return _get_accessible_ticket(db, ticket_id, user)
 
 
-def list_assigned_tickets(
-    db: Session, agent: User, skip: int, limit: int
-) -> list[Ticket]:
+def list_assigned_tickets(db: Session, agent: User, skip: int, limit: int) -> list[Ticket]:
     statement = (
         select(Ticket)
         .where(Ticket.assigned_agent_id == agent.id)
@@ -338,20 +322,13 @@ def assign_ticket(
     return ticket
 
 
-def update_ticket(
-    db: Session, ticket_id: int, payload: TicketUpdate, user: User
-) -> Ticket:
+def update_ticket(db: Session, ticket_id: int, payload: TicketUpdate, user: User) -> Ticket:
     ticket = _get_accessible_ticket(db, ticket_id, user)
 
     if user.role not in (UserRole.ADMIN.value, UserRole.CUSTOMER.value):
-        raise TicketEditForbiddenError(
-            "Only customers and administrators can edit ticket content"
-        )
+        raise TicketEditForbiddenError("Only customers and administrators can edit ticket content")
 
-    if (
-        user.role == UserRole.CUSTOMER.value
-        and ticket.status != TicketStatus.OPEN.value
-    ):
+    if user.role == UserRole.CUSTOMER.value and ticket.status != TicketStatus.OPEN.value:
         raise TicketNotEditableError("Only open tickets can be edited")
 
     changes = payload.model_dump(exclude_unset=True)
@@ -378,8 +355,7 @@ def update_ticket_status(
     current_status = TicketStatus(ticket.status)
     if new_status not in ALLOWED_STATUS_TRANSITIONS[current_status]:
         raise InvalidTicketStatusTransitionError(
-            f"Cannot transition ticket from '{current_status.value}' "
-            f"to '{new_status.value}'"
+            f"Cannot transition ticket from '{current_status.value}' to '{new_status.value}'"
         )
 
     now = datetime.now(timezone.utc)
@@ -387,10 +363,7 @@ def update_ticket_status(
         ticket.resolved_at = now
     elif new_status == TicketStatus.CLOSED:
         ticket.closed_at = now
-    elif (
-        new_status == TicketStatus.IN_PROGRESS
-        and current_status == TicketStatus.RESOLVED
-    ):
+    elif new_status == TicketStatus.IN_PROGRESS and current_status == TicketStatus.RESOLVED:
         ticket.resolved_at = None
         ticket.closed_at = None
 

@@ -3,13 +3,13 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Optional
 
 from sqlalchemy import (
+    JSON,
     Boolean,
     CheckConstraint,
     DateTime,
     ForeignKey,
     Index,
     Integer,
-    JSON,
     String,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -40,9 +40,7 @@ class TicketActivityVisibility(str, enum.Enum):
     INTERNAL = "internal"
 
 
-_EVENT_TYPE_VALUES = ", ".join(
-    f"'{event_type.value}'" for event_type in TicketActivityEventType
-)
+_EVENT_TYPE_VALUES = ", ".join(f"'{event_type.value}'" for event_type in TicketActivityEventType)
 
 
 class TicketActivity(Base):
@@ -74,9 +72,7 @@ class TicketActivity(Base):
     event_type: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
     visibility: Mapped[str] = mapped_column(String(20), nullable=False)
     details: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON, nullable=True)
-    is_backfilled: Mapped[bool] = mapped_column(
-        Boolean, default=False, nullable=False
-    )
+    is_backfilled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),

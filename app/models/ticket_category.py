@@ -21,6 +21,4 @@ class TicketCategory(Base):
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False
     )
 
-    tickets: Mapped[list["Ticket"]] = relationship(
-        back_populates="category", passive_deletes=True
-    )
+    tickets: Mapped[list["Ticket"]] = relationship(back_populates="category", passive_deletes=True)

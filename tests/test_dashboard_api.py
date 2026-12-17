@@ -119,12 +119,8 @@ def _login(client, email: str) -> dict[str, str]:
 
 @pytest.fixture()
 def workspace(client, session_factory):
-    admin = _create_user(
-        session_factory, UserRole.ADMIN, "admin@example.com", "Admin User"
-    )
-    agent = _create_user(
-        session_factory, UserRole.AGENT, "agent@example.com", "Alex Agent"
-    )
+    admin = _create_user(session_factory, UserRole.ADMIN, "admin@example.com", "Admin User")
+    agent = _create_user(session_factory, UserRole.AGENT, "agent@example.com", "Alex Agent")
     other_agent = _create_user(
         session_factory,
         UserRole.AGENT,
@@ -248,9 +244,7 @@ def workspace(client, session_factory):
     other_agent_headers = _login(client, other_agent.email)
     customer_headers = _login(client, customer.email)
     other_customer_headers = _login(client, other_customer.email)
-    inactive_headers = {
-        "Authorization": f"Bearer {create_access_token(str(inactive_customer.id))}"
-    }
+    inactive_headers = {"Authorization": f"Bearer {create_access_token(str(inactive_customer.id))}"}
 
     return SimpleNamespace(
         admin=admin,
@@ -293,9 +287,7 @@ def test_dashboard_endpoints_require_authentication(client, path):
 
 
 def test_inactive_user_cannot_use_dashboard(client, workspace):
-    response = _get(
-        client, "/api/v1/dashboard/overview", workspace.inactive_headers
-    )
+    response = _get(client, "/api/v1/dashboard/overview", workspace.inactive_headers)
     assert response.status_code == 401
 
 
@@ -312,47 +304,21 @@ def test_dashboard_role_matrix(client, workspace):
         ):
             assert _get(client, path, headers).status_code == 200
 
-    assert (
-        _get(client, "/api/v1/dashboard/agents", workspace.admin_headers).status_code
-        == 200
-    )
-    assert (
-        _get(client, "/api/v1/dashboard/agents", workspace.agent_headers).status_code
-        == 200
-    )
-    assert (
-        _get(
-            client, "/api/v1/dashboard/agents", workspace.customer_headers
-        ).status_code
-        == 403
-    )
+    assert _get(client, "/api/v1/dashboard/agents", workspace.admin_headers).status_code == 200
+    assert _get(client, "/api/v1/dashboard/agents", workspace.agent_headers).status_code == 200
+    assert _get(client, "/api/v1/dashboard/agents", workspace.customer_headers).status_code == 403
 
+    assert _get(client, "/api/v1/dashboard/customers", workspace.admin_headers).status_code == 200
+    assert _get(client, "/api/v1/dashboard/customers", workspace.agent_headers).status_code == 403
     assert (
-        _get(
-            client, "/api/v1/dashboard/customers", workspace.admin_headers
-        ).status_code
-        == 200
-    )
-    assert (
-        _get(
-            client, "/api/v1/dashboard/customers", workspace.agent_headers
-        ).status_code
-        == 403
-    )
-    assert (
-        _get(
-            client, "/api/v1/dashboard/customers", workspace.customer_headers
-        ).status_code
-        == 403
+        _get(client, "/api/v1/dashboard/customers", workspace.customer_headers).status_code == 403
     )
 
 
 def test_overview_metrics_and_role_scope(client, workspace):
     params = {"date_from": "2026-04-01", "date_to": "2026-04-04"}
 
-    admin = _get(
-        client, "/api/v1/dashboard/overview", workspace.admin_headers, **params
-    )
+    admin = _get(client, "/api/v1/dashboard/overview", workspace.admin_headers, **params)
     assert admin.status_code == 200, admin.text
     body = admin.json()
     assert body["period"] == params
@@ -367,18 +333,14 @@ def test_overview_metrics_and_role_scope(client, workspace):
     assert body["average_resolution_seconds"] == 5400.0
     assert body["resolved_tickets_measured"] == 2
 
-    agent = _get(
-        client, "/api/v1/dashboard/overview", workspace.agent_headers, **params
-    )
+    agent = _get(client, "/api/v1/dashboard/overview", workspace.agent_headers, **params)
     assert agent.status_code == 200, agent.text
     assert agent.json()["total_tickets"] == 2
     assert agent.json()["open_tickets"] == 1
     assert agent.json()["resolved_tickets"] == 1
     assert agent.json()["average_resolution_seconds"] == 7200.0
 
-    customer = _get(
-        client, "/api/v1/dashboard/overview", workspace.customer_headers, **params
-    )
+    customer = _get(client, "/api/v1/dashboard/overview", workspace.customer_headers, **params)
     assert customer.status_code == 200, customer.text
     assert customer.json()["total_tickets"] == 2
 
@@ -409,9 +371,7 @@ def test_overview_date_filter_includes_boundary_days(client, workspace):
 
 
 def test_overview_all_time_defaults(client, workspace):
-    response = _get(
-        client, "/api/v1/dashboard/overview", workspace.admin_headers
-    )
+    response = _get(client, "/api/v1/dashboard/overview", workspace.admin_headers)
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["period"] == {"date_from": None, "date_to": None}
@@ -453,9 +413,7 @@ def test_daily_and_weekly_trends(client, workspace):
 
 
 def test_trends_default_to_thirty_days(client, workspace):
-    response = _get(
-        client, "/api/v1/dashboard/trends", workspace.admin_headers
-    )
+    response = _get(client, "/api/v1/dashboard/trends", workspace.admin_headers)
     assert response.status_code == 200, response.text
     body = response.json()
     today = datetime.now(timezone.utc).date()
@@ -466,16 +424,12 @@ def test_trends_default_to_thirty_days(client, workspace):
 def test_trends_role_scope(client, workspace):
     params = {"date_from": "2026-04-01", "date_to": "2026-04-04"}
 
-    agent = _get(
-        client, "/api/v1/dashboard/trends", workspace.agent_headers, **params
-    )
+    agent = _get(client, "/api/v1/dashboard/trends", workspace.agent_headers, **params)
     assert agent.status_code == 200, agent.text
     assert sum(point["tickets_created"] for point in agent.json()["points"]) == 2
     assert sum(point["tickets_resolved"] for point in agent.json()["points"]) == 1
 
-    customer = _get(
-        client, "/api/v1/dashboard/trends", workspace.customer_headers, **params
-    )
+    customer = _get(client, "/api/v1/dashboard/trends", workspace.customer_headers, **params)
     assert customer.status_code == 200, customer.text
     assert sum(point["tickets_created"] for point in customer.json()["points"]) == 2
     assert sum(point["tickets_resolved"] for point in customer.json()["points"]) == 1
@@ -499,17 +453,13 @@ def test_distribution_includes_zero_count_values(client, workspace):
         ("resolved", 1),
         ("closed", 1),
     ]
-    assert [
-        (item["priority"], item["count"]) for item in body["by_priority"]
-    ] == [
+    assert [(item["priority"], item["count"]) for item in body["by_priority"]] == [
         ("low", 1),
         ("medium", 1),
         ("high", 1),
         ("urgent", 1),
     ]
-    assert [
-        (item["category_name"], item["count"]) for item in body["by_category"]
-    ] == [
+    assert [(item["category_name"], item["count"]) for item in body["by_category"]] == [
         ("Billing", 2),
         ("Technical Support", 2),
         ("Unused", 0),
@@ -526,9 +476,7 @@ def test_distribution_role_scope(client, workspace):
     )
     assert agent.status_code == 200, agent.text
     assert agent.json()["total_tickets"] == 2
-    assert [
-        item["count"] for item in agent.json()["by_category"]
-    ] == [2, 0, 0]
+    assert [item["count"] for item in agent.json()["by_category"]] == [2, 0, 0]
 
     customer = _get(
         client,
@@ -540,13 +488,9 @@ def test_distribution_role_scope(client, workspace):
     assert customer.json()["total_tickets"] == 2
 
 
-def test_agent_performance_admin_list_self_and_forbidden_filter(
-    client, workspace
-):
+def test_agent_performance_admin_list_self_and_forbidden_filter(client, workspace):
     params = {"date_from": "2026-04-01", "date_to": "2026-04-04"}
-    admin = _get(
-        client, "/api/v1/dashboard/agents", workspace.admin_headers, **params
-    )
+    admin = _get(client, "/api/v1/dashboard/agents", workspace.admin_headers, **params)
     assert admin.status_code == 200, admin.text
     body = admin.json()
     assert body["total"] == 2
@@ -567,14 +511,10 @@ def test_agent_performance_admin_list_self_and_forbidden_filter(
     assert other["resolved_tickets"] == 0
     assert other["average_resolution_seconds"] is None
 
-    self_view = _get(
-        client, "/api/v1/dashboard/agents", workspace.agent_headers, **params
-    )
+    self_view = _get(client, "/api/v1/dashboard/agents", workspace.agent_headers, **params)
     assert self_view.status_code == 200, self_view.text
     assert self_view.json()["total"] == 1
-    assert [item["agent_id"] for item in self_view.json()["items"]] == [
-        workspace.agent.id
-    ]
+    assert [item["agent_id"] for item in self_view.json()["items"]] == [workspace.agent.id]
 
     forbidden = _get(
         client,
@@ -608,9 +548,7 @@ def test_agent_performance_pagination(client, workspace):
     assert body["total"] == 2
     assert body["skip"] == 1
     assert body["limit"] == 1
-    assert [item["agent_id"] for item in body["items"]] == [
-        workspace.other_agent.id
-    ]
+    assert [item["agent_id"] for item in body["items"]] == [workspace.other_agent.id]
 
 
 def test_customer_insights_period_and_privacy(client, workspace):
@@ -665,31 +603,21 @@ def test_customer_insights_period_and_privacy(client, workspace):
         ("/api/v1/dashboard/agents", {"skip": "-1"}),
     ],
 )
-def test_invalid_dashboard_query_values_return_422(
-    client, workspace, path, params
-):
-    headers = (
-        workspace.agent_headers
-        if path.endswith("/agents")
-        else workspace.admin_headers
-    )
+def test_invalid_dashboard_query_values_return_422(client, workspace, path, params):
+    headers = workspace.agent_headers if path.endswith("/agents") else workspace.admin_headers
     response = _get(client, path, headers, **params)
     assert response.status_code == 422, response.text
 
 
 def test_dashboard_response_fields_are_allowlisted(client, workspace):
-    overview = _get(
-        client, "/api/v1/dashboard/overview", workspace.admin_headers
-    )
+    overview = _get(client, "/api/v1/dashboard/overview", workspace.admin_headers)
     assert set(overview.json()) == OVERVIEW_FIELDS
 
     trends = _get(client, "/api/v1/dashboard/trends", workspace.admin_headers)
     assert set(trends.json()) == TREND_FIELDS
     assert set(trends.json()["points"][0]) == TREND_POINT_FIELDS
 
-    distribution = _get(
-        client, "/api/v1/dashboard/distribution", workspace.admin_headers
-    )
+    distribution = _get(client, "/api/v1/dashboard/distribution", workspace.admin_headers)
     assert set(distribution.json()) == DISTRIBUTION_FIELDS
     assert set(distribution.json()["by_status"][0]) == {"status", "count"}
     assert set(distribution.json()["by_priority"][0]) == {"priority", "count"}
@@ -699,15 +627,11 @@ def test_dashboard_response_fields_are_allowlisted(client, workspace):
         "count",
     }
 
-    agents = _get(
-        client, "/api/v1/dashboard/agents", workspace.admin_headers
-    )
+    agents = _get(client, "/api/v1/dashboard/agents", workspace.admin_headers)
     assert set(agents.json()) == AGENT_PERFORMANCE_FIELDS
     assert set(agents.json()["items"][0]) == AGENT_ITEM_FIELDS
 
-    customers = _get(
-        client, "/api/v1/dashboard/customers", workspace.admin_headers
-    )
+    customers = _get(client, "/api/v1/dashboard/customers", workspace.admin_headers)
     assert set(customers.json()) == CUSTOMER_FIELDS
 
     combined = " ".join(

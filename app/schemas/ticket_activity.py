@@ -31,15 +31,10 @@ class TicketActivityRead(BaseModel):
     created_at: datetime
 
 
-def build_ticket_activity_read(
-    activity: TicketActivity, viewer: User
-) -> TicketActivityRead:
+def build_ticket_activity_read(activity: TicketActivity, viewer: User) -> TicketActivityRead:
     """Serialize one activity row, masking individual staff for customers."""
     actor = activity.actor
-    if (
-        viewer.role == UserRole.CUSTOMER.value
-        and actor.role in _STAFF_ROLES
-    ):
+    if viewer.role == UserRole.CUSTOMER.value and actor.role in _STAFF_ROLES:
         actor_read = TicketActivityActorRead(
             id=None,
             full_name=SUPPORT_TEAM_DISPLAY_NAME,

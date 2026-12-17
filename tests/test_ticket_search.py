@@ -24,9 +24,7 @@ def _create_user(session_factory, role: UserRole, email: str) -> User:
         return user
 
 
-def _create_category(
-    session_factory, name: str = "Technical Support"
-) -> TicketCategory:
+def _create_category(session_factory, name: str = "Technical Support") -> TicketCategory:
     with session_factory() as db:
         category = TicketCategory(
             name=name,
@@ -90,15 +88,9 @@ def _ids(response) -> list[int]:
 def workspace(client, session_factory):
     admin = _create_user(session_factory, UserRole.ADMIN, "admin@example.com")
     agent = _create_user(session_factory, UserRole.AGENT, "agent@example.com")
-    other_agent = _create_user(
-        session_factory, UserRole.AGENT, "other-agent@example.com"
-    )
-    customer = _create_user(
-        session_factory, UserRole.CUSTOMER, "customer@example.com"
-    )
-    other_customer = _create_user(
-        session_factory, UserRole.CUSTOMER, "other@example.com"
-    )
+    other_agent = _create_user(session_factory, UserRole.AGENT, "other-agent@example.com")
+    customer = _create_user(session_factory, UserRole.CUSTOMER, "customer@example.com")
+    other_customer = _create_user(session_factory, UserRole.CUSTOMER, "other@example.com")
     technical = _create_category(session_factory, "Technical Support")
     billing = _create_category(session_factory, "Billing")
 
@@ -153,9 +145,7 @@ def test_search_matches_ticket_number_title_and_description(workspace):
         "Database outage",
         "unavailable for writes",
     ):
-        response = _list(
-            workspace.client, workspace.admin_headers, search=search
-        )
+        response = _list(workspace.client, workspace.admin_headers, search=search)
         assert _ids(response) == [ticket["id"]], search
 
 
@@ -171,9 +161,7 @@ def test_search_is_case_insensitive(workspace):
         "authenticate",
         ticket["ticket_number"].lower(),
     ):
-        response = _list(
-            workspace.client, workspace.admin_headers, search=search
-        )
+        response = _list(workspace.client, workspace.admin_headers, search=search)
         assert _ids(response) == [ticket["id"]], search
 
 
@@ -182,14 +170,10 @@ def test_search_treats_like_wildcards_literally(workspace):
     underscore_ticket = workspace.create_ticket(title="Error_code lookup")
     workspace.create_ticket(title="Unrelated ticket")
 
-    percent_response = _list(
-        workspace.client, workspace.admin_headers, search="100%"
-    )
+    percent_response = _list(workspace.client, workspace.admin_headers, search="100%")
     assert _ids(percent_response) == [percent_ticket["id"]]
 
-    underscore_response = _list(
-        workspace.client, workspace.admin_headers, search="error_code"
-    )
+    underscore_response = _list(workspace.client, workspace.admin_headers, search="error_code")
     assert _ids(underscore_response) == [underscore_ticket["id"]]
 
 
@@ -219,12 +203,12 @@ def test_status_priority_and_category_filters(workspace):
         priority="urgent",
     )
 
-    assert _ids(
-        _list(workspace.client, workspace.admin_headers, status="open")
-    ) == [open_ticket["id"]]
-    assert _ids(
-        _list(workspace.client, workspace.admin_headers, priority="high")
-    ) == [high_ticket["id"]]
+    assert _ids(_list(workspace.client, workspace.admin_headers, status="open")) == [
+        open_ticket["id"]
+    ]
+    assert _ids(_list(workspace.client, workspace.admin_headers, priority="high")) == [
+        high_ticket["id"]
+    ]
     assert _ids(
         _list(
             workspace.client,
@@ -587,29 +571,19 @@ def test_pagination_with_filters(workspace):
     ids = [ticket["id"] for ticket in tickets]
     params = {"status": "open", "sort_by": "created_at", "sort_order": "asc"}
 
-    first_page = _list(
-        workspace.client, workspace.admin_headers, skip=0, limit=2, **params
-    )
+    first_page = _list(workspace.client, workspace.admin_headers, skip=0, limit=2, **params)
     assert _ids(first_page) == ids[:2]
 
-    second_page = _list(
-        workspace.client, workspace.admin_headers, skip=2, limit=2, **params
-    )
+    second_page = _list(workspace.client, workspace.admin_headers, skip=2, limit=2, **params)
     assert _ids(second_page) == ids[2:4]
 
-    third_page = _list(
-        workspace.client, workspace.admin_headers, skip=4, limit=2, **params
-    )
+    third_page = _list(workspace.client, workspace.admin_headers, skip=4, limit=2, **params)
     assert _ids(third_page) == ids[4:]
 
-    beyond_last_page = _list(
-        workspace.client, workspace.admin_headers, skip=10, limit=2, **params
-    )
+    beyond_last_page = _list(workspace.client, workspace.admin_headers, skip=10, limit=2, **params)
     assert _ids(beyond_last_page) == []
 
-    maximum_page_size = _list(
-        workspace.client, workspace.admin_headers, limit=100, **params
-    )
+    maximum_page_size = _list(workspace.client, workspace.admin_headers, limit=100, **params)
     assert _ids(maximum_page_size) == ids
 
 
@@ -675,9 +649,7 @@ def test_agent_filters_cannot_escape_assigned_visibility(workspace):
         assigned_agent_id=workspace.other_agent.id,
     )
 
-    search_response = _list(
-        workspace.client, workspace.agent_headers, search="Agent"
-    )
+    search_response = _list(workspace.client, workspace.agent_headers, search="Agent")
     assert _ids(search_response) == [mine["id"]]
 
     own_agent_filter = _list(
@@ -710,12 +682,7 @@ def test_agent_filters_cannot_escape_assigned_visibility(workspace):
         ).status_code
         == 403
     )
-    assert (
-        _list(
-            workspace.client, workspace.agent_headers, search=unassigned["title"]
-        ).json()
-        == []
-    )
+    assert _list(workspace.client, workspace.agent_headers, search=unassigned["title"]).json() == []
 
 
 def test_admin_can_filter_across_all_visibility_scopes(workspace):
@@ -791,9 +758,7 @@ def test_empty_search_and_empty_results(workspace):
     ticket = workspace.create_ticket(title="Only ticket")
     _set_ticket(workspace.session_factory, ticket["id"], status="open")
 
-    blank_search = _list(
-        workspace.client, workspace.admin_headers, search="   "
-    )
+    blank_search = _list(workspace.client, workspace.admin_headers, search="   ")
     assert _ids(blank_search) == [ticket["id"]]
 
     for params in (
@@ -816,15 +781,15 @@ def test_search_escapes_backslashes_and_like_wildcards(workspace):
     underscore_ticket = workspace.create_ticket(title="Error_code lookup")
     workspace.create_ticket(title="Unrelated ticket")
 
-    assert _ids(
-        _list(workspace.client, workspace.admin_headers, search=r"C:\Temp")
-    ) == [backslash_ticket["id"]]
-    assert _ids(
-        _list(workspace.client, workspace.admin_headers, search="100%")
-    ) == [percent_ticket["id"]]
-    assert _ids(
-        _list(workspace.client, workspace.admin_headers, search="error_code")
-    ) == [underscore_ticket["id"]]
+    assert _ids(_list(workspace.client, workspace.admin_headers, search=r"C:\Temp")) == [
+        backslash_ticket["id"]
+    ]
+    assert _ids(_list(workspace.client, workspace.admin_headers, search="100%")) == [
+        percent_ticket["id"]
+    ]
+    assert _ids(_list(workspace.client, workspace.admin_headers, search="error_code")) == [
+        underscore_ticket["id"]
+    ]
 
 
 @pytest.mark.parametrize(
@@ -837,9 +802,7 @@ def test_search_escapes_backslashes_and_like_wildcards(workspace):
         "\\",
     ],
 )
-def test_search_treats_sql_and_like_metacharacters_as_literal_text(
-    workspace, search
-):
+def test_search_treats_sql_and_like_metacharacters_as_literal_text(workspace, search):
     ticket = workspace.create_ticket(title="Safe ticket")
 
     response = _list(workspace.client, workspace.admin_headers, search=search)

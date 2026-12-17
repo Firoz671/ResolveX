@@ -26,12 +26,8 @@ GIF_CONTENT_TYPE = "image/gif"
 WEBP_CONTENT_TYPE = "image/webp"
 TEXT_CONTENT_TYPE = "text/plain"
 CSV_CONTENT_TYPE = "text/csv"
-DOCX_CONTENT_TYPE = (
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-)
-XLSX_CONTENT_TYPE = (
-    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-)
+DOCX_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+XLSX_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 EXTENSION_CONTENT_TYPES = {
     ".pdf": PDF_CONTENT_TYPE,
@@ -50,9 +46,7 @@ ALLOWED_EXTENSIONS = frozenset(EXTENSION_CONTENT_TYPES)
 _BLOCKED_ARCHIVE_EXTENSIONS = frozenset(
     {".zip", ".rar", ".7z", ".gz", ".tgz", ".bz2", ".xz", ".tar", ".iso"}
 )
-_BLOCKED_MACRO_EXTENSIONS = frozenset(
-    {".docm", ".dotm", ".xlsm", ".xltm", ".pptm", ".potm"}
-)
+_BLOCKED_MACRO_EXTENSIONS = frozenset({".docm", ".dotm", ".xlsm", ".xltm", ".pptm", ".potm"})
 _BLOCKED_ACTIVE_EXTENSIONS = frozenset(
     {".svg", ".html", ".htm", ".xml", ".js", ".mjs", ".php", ".sh", ".ps1", ".bat", ".cmd"}
 )
@@ -154,9 +148,7 @@ def _looks_like_executable(header: bytes) -> bool:
 
 def _looks_like_active_markup(header: bytes) -> bool:
     probe = header.lstrip(b"\xef\xbb\xbf \t\r\n").lower()
-    return probe.startswith(
-        (b"<!doctype html", b"<html", b"<svg", b"<?xml")
-    )
+    return probe.startswith((b"<!doctype html", b"<html", b"<svg", b"<?xml"))
 
 
 def _validate_text_file(path: Path) -> None:
@@ -171,9 +163,7 @@ def _validate_text_file(path: Path) -> None:
                 _validate_text_characters(text)
         _validate_text_characters(decoder.decode(b"", final=True))
     except UnicodeDecodeError as exc:
-        raise UnsupportedAttachmentError(
-            "Text attachments must be valid UTF-8"
-        ) from exc
+        raise UnsupportedAttachmentError("Text attachments must be valid UTF-8") from exc
     except OSError as exc:
         raise UnsupportedAttachmentError("Unable to read attachment content") from exc
 
@@ -202,9 +192,7 @@ def _validate_office_container(path: Path, extension: str) -> str:
             names: set[str] = set()
             for info in infos:
                 if info.flag_bits & 0x1:
-                    raise UnsupportedAttachmentError(
-                        "Encrypted Office documents are not allowed"
-                    )
+                    raise UnsupportedAttachmentError("Encrypted Office documents are not allowed")
                 name = info.filename.replace("\\", "/")
                 if name.startswith("/") or "\x00" in name:
                     raise UnsupportedAttachmentError(
@@ -216,21 +204,15 @@ def _validate_office_container(path: Path, extension: str) -> str:
                     )
                 total_uncompressed += info.file_size
                 if total_uncompressed > MAX_ZIP_UNCOMPRESSED_SIZE:
-                    raise UnsupportedAttachmentError(
-                        "Office document contents are too large"
-                    )
+                    raise UnsupportedAttachmentError("Office document contents are too large")
                 names.add(name)
 
             if "[Content_Types].xml" not in names:
-                raise UnsupportedAttachmentError(
-                    "File is not a valid Office document"
-                )
+                raise UnsupportedAttachmentError("File is not a valid Office document")
 
             if extension == ".docx":
                 if "word/document.xml" not in names:
-                    raise UnsupportedAttachmentError(
-                        "File is not a valid DOCX document"
-                    )
+                    raise UnsupportedAttachmentError("File is not a valid DOCX document")
                 if any(name.lower().endswith("vbaproject.bin") for name in names):
                     raise UnsupportedAttachmentError(
                         "Macro-enabled Office documents are not allowed"
@@ -240,14 +222,10 @@ def _validate_office_container(path: Path, extension: str) -> str:
             if "xl/workbook.xml" not in names:
                 raise UnsupportedAttachmentError("File is not a valid XLSX document")
             if any(name.lower().endswith("vbaproject.bin") for name in names):
-                raise UnsupportedAttachmentError(
-                    "Macro-enabled Office documents are not allowed"
-                )
+                raise UnsupportedAttachmentError("Macro-enabled Office documents are not allowed")
             return XLSX_CONTENT_TYPE
     except (zipfile.BadZipFile, zipfile.LargeZipFile) as exc:
-        raise UnsupportedAttachmentError(
-            "File is not a valid Office document"
-        ) from exc
+        raise UnsupportedAttachmentError("File is not a valid Office document") from exc
     except OSError as exc:
         raise UnsupportedAttachmentError("Unable to read attachment content") from exc
 
@@ -257,13 +235,9 @@ def detect_content_type(path: Path, extension: str) -> str:
     header = _read_head(path)
 
     if _looks_like_executable(header):
-        raise UnsupportedAttachmentError(
-            "Executable files and executable content are not allowed"
-        )
+        raise UnsupportedAttachmentError("Executable files and executable content are not allowed")
     if _looks_like_active_markup(header):
-        raise UnsupportedAttachmentError(
-            "HTML, SVG and XML content is not allowed"
-        )
+        raise UnsupportedAttachmentError("HTML, SVG and XML content is not allowed")
 
     if header.startswith(b"%PDF-"):
         return PDF_CONTENT_TYPE
@@ -278,22 +252,16 @@ def detect_content_type(path: Path, extension: str) -> str:
     if header.startswith(b"PK\x03\x04"):
         if extension in {".docx", ".xlsx"}:
             return _validate_office_container(path, extension)
-        raise UnsupportedAttachmentError(
-            "Archives and compressed files are not allowed"
-        )
+        raise UnsupportedAttachmentError("Archives and compressed files are not allowed")
 
     if extension in {".txt", ".csv"}:
         _validate_text_file(path)
         return EXTENSION_CONTENT_TYPES[extension]
 
-    raise AttachmentContentMismatchError(
-        "File content does not match the declared file type"
-    )
+    raise AttachmentContentMismatchError("File content does not match the declared file type")
 
 
-def _write_upload_to_temp(
-    upload: "UploadFile", temp_path: Path, max_size: int
-) -> tuple[int, str]:
+def _write_upload_to_temp(upload: "UploadFile", temp_path: Path, max_size: int) -> tuple[int, str]:
     hasher = hashlib.sha256()
     size = 0
 
@@ -305,9 +273,7 @@ def _write_upload_to_temp(
                     break
                 size += len(chunk)
                 if size > max_size:
-                    raise AttachmentTooLargeError(
-                        f"Attachment exceeds the {max_size}-byte limit"
-                    )
+                    raise AttachmentTooLargeError(f"Attachment exceeds the {max_size}-byte limit")
                 output.write(chunk)
                 hasher.update(chunk)
             output.flush()
@@ -334,25 +300,15 @@ def validate_attachment(
 ) -> ValidatedAttachment:
     extension = filename_extension(raw_filename)
     if not extension:
-        raise UnsupportedAttachmentError(
-            "Attachment must have a supported file extension"
-        )
+        raise UnsupportedAttachmentError("Attachment must have a supported file extension")
     if extension in _BLOCKED_ARCHIVE_EXTENSIONS:
-        raise UnsupportedAttachmentError(
-            "Archives and compressed files are not allowed"
-        )
+        raise UnsupportedAttachmentError("Archives and compressed files are not allowed")
     if extension in _BLOCKED_MACRO_EXTENSIONS:
-        raise UnsupportedAttachmentError(
-            "Macro-enabled Office documents are not allowed"
-        )
+        raise UnsupportedAttachmentError("Macro-enabled Office documents are not allowed")
     if extension in _BLOCKED_ACTIVE_EXTENSIONS:
-        raise UnsupportedAttachmentError(
-            "HTML, SVG, XML and active content are not allowed"
-        )
+        raise UnsupportedAttachmentError("HTML, SVG, XML and active content are not allowed")
     if extension not in ALLOWED_EXTENSIONS:
-        raise UnsupportedAttachmentError(
-            f"Unsupported attachment type: {extension}"
-        )
+        raise UnsupportedAttachmentError(f"Unsupported attachment type: {extension}")
 
     detected = detect_content_type(path, extension)
     expected = EXTENSION_CONTENT_TYPES[extension]

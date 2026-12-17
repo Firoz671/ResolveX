@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
+from typing import Any, cast
 
-from sqlalchemy import func, select, update
+from sqlalchemy import CursorResult, func, select, update
 from sqlalchemy.orm import Session, selectinload
 
 from app.models.ticket import Ticket
@@ -42,9 +43,7 @@ def _active_user_ids(db: Session, user_ids: set[int | None]) -> set[int]:
     return set(db.scalars(statement).all())
 
 
-def _active_admin_ids(
-    db: Session, *, exclude_id: int | None = None
-) -> set[int]:
+def _active_admin_ids(db: Session, *, exclude_id: int | None = None) -> set[int]:
     statement = select(User.id).where(
         User.role == UserRole.ADMIN.value,
         User.is_active.is_(True),
@@ -54,9 +53,7 @@ def _active_admin_ids(
     return set(db.scalars(statement).all())
 
 
-def _public_counterpart_ids(
-    db: Session, ticket: Ticket, actor: User
-) -> set[int]:
+def _public_counterpart_ids(db: Session, ticket: Ticket, actor: User) -> set[int]:
     """Resolve the non-author recipients of a public message or attachment."""
     if actor.role == UserRole.CUSTOMER.value:
         if ticket.assigned_agent_id is not None:
@@ -66,10 +63,7 @@ def _public_counterpart_ids(
         return _active_admin_ids(db, exclude_id=actor.id)
 
     candidates: set[int | None] = {ticket.customer_id}
-    if (
-        actor.role == UserRole.ADMIN.value
-        and ticket.assigned_agent_id is not None
-    ):
+    if actor.role == UserRole.ADMIN.value and ticket.assigned_agent_id is not None:
         candidates.add(ticket.assigned_agent_id)
     return _active_user_ids(db, candidates) - {actor.id}
 
@@ -94,18 +88,12 @@ def _resolve_recipient_ids(
         recipients = _public_counterpart_ids(db, ticket, actor)
     elif event_type is NotificationEventType.STATUS_CHANGED:
         candidates: set[int | None] = {ticket.customer_id}
-        if (
-            actor.role == UserRole.ADMIN.value
-            and ticket.assigned_agent_id is not None
-        ):
+        if actor.role == UserRole.ADMIN.value and ticket.assigned_agent_id is not None:
             candidates.add(ticket.assigned_agent_id)
         recipients = _active_user_ids(db, candidates)
     elif event_type is NotificationEventType.INTERNAL_NOTE_CREATED:
         recipients = _active_admin_ids(db, exclude_id=actor.id)
-        if (
-            ticket.assigned_agent_id is not None
-            and ticket.assigned_agent_id != actor.id
-        ):
+        if ticket.assigned_agent_id is not None and ticket.assigned_agent_id != actor.id:
             recipients |= _active_user_ids(db, {ticket.assigned_agent_id})
     elif event_type is NotificationEventType.PUBLIC_ATTACHMENT_UPLOADED:
         if details.get("message_id") is not None:
@@ -131,9 +119,7 @@ def create_notifications_for_activity(
     notifications. No notification content is copied from the activity.
     """
     if activity.ticket_id != ticket.id:
-        raise TicketNotificationError(
-            "Notification activity must belong to the ticket"
-        )
+        raise TicketNotificationError("Notification activity must belong to the ticket")
 
     if _notification_event_type(activity) is None:
         return []
@@ -174,12 +160,8 @@ def _visible_notifications_statement(user: User):
 
 def _with_notification_relations(statement):
     return statement.options(
-        selectinload(TicketNotification.activity).selectinload(
-            TicketActivity.actor
-        ),
-        selectinload(TicketNotification.activity).selectinload(
-            TicketActivity.ticket
-        ),
+        selectinload(TicketNotification.activity).selectinload(TicketActivity.actor),
+        selectinload(TicketNotification.activity).selectinload(TicketActivity.ticket),
     )
 
 
@@ -196,19 +178,13 @@ def list_notifications(
         else:
             statement = statement.where(TicketNotification.read_at.is_(None))
     if filters.ticket_id is not None:
-        statement = statement.where(
-            TicketActivity.ticket_id == filters.ticket_id
-        )
+        statement = statement.where(TicketActivity.ticket_id == filters.ticket_id)
     if filters.event_type is not None:
-        statement = statement.where(
-            TicketActivity.event_type == filters.event_type.value
-        )
+        statement = statement.where(TicketActivity.event_type == filters.event_type.value)
 
     statement = _with_notification_relations(statement)
     statement = (
-        statement.order_by(
-            TicketActivity.created_at.desc(), TicketActivity.id.desc()
-        )
+        statement.order_by(TicketActivity.created_at.desc(), TicketActivity.id.desc())
         .offset(filters.skip)
         .limit(filters.limit)
     )
@@ -216,16 +192,12 @@ def list_notifications(
 
 
 def unread_notification_count(db: Session, user: User) -> int:
-    statement = _visible_notifications_statement(user).where(
-        TicketNotification.read_at.is_(None)
-    )
+    statement = _visible_notifications_statement(user).where(TicketNotification.read_at.is_(None))
     count_statement = select(func.count()).select_from(statement.subquery())
     return int(db.scalar(count_statement) or 0)
 
 
-def get_visible_notification(
-    db: Session, notification_id: int, user: User
-) -> TicketNotification:
+def get_visible_notification(db: Session, notification_id: int, user: User) -> TicketNotification:
     statement = _visible_notifications_statement(user).where(
         TicketNotification.id == notification_id
     )
@@ -235,9 +207,7 @@ def get_visible_notification(
     return notification
 
 
-def mark_notification_read(
-    db: Session, notification_id: int, user: User
-) -> TicketNotification:
+def mark_notification_read(db: Session, notification_id: int, user: User) -> TicketNotification:
     notification = get_visible_notification(db, notification_id, user)
     if notification.read_at is not None:
         return notification
@@ -253,9 +223,7 @@ def mark_notification_read(
 
 
 def mark_all_notifications_read(db: Session, user: User) -> int:
-    visible_ids = _visible_notifications_statement(user).with_only_columns(
-        TicketNotification.id
-    )
+    visible_ids = _visible_notifications_statement(user).with_only_columns(TicketNotification.id)
     statement = (
         update(TicketNotification)
         .where(
@@ -271,4 +239,4 @@ def mark_all_notifications_read(db: Session, user: User) -> int:
     except Exception:
         db.rollback()
         raise
-    return int(result.rowcount or 0)
+    return int(cast(CursorResult[Any], result).rowcount or 0)

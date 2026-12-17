@@ -47,9 +47,7 @@ def _create_user(
         return user
 
 
-def _create_category(
-    session_factory, name: str = "Technical Support"
-) -> TicketCategory:
+def _create_category(session_factory, name: str = "Technical Support") -> TicketCategory:
     with session_factory() as db:
         category = TicketCategory(name=name, description=f"{name} tickets")
         db.add(category)
@@ -148,23 +146,15 @@ def _notification_rows(
                 TicketNotification.activity_id == TicketActivity.id,
             )
             .options(
-                selectinload(TicketNotification.activity).selectinload(
-                    TicketActivity.actor
-                ),
-                selectinload(TicketNotification.activity).selectinload(
-                    TicketActivity.ticket
-                ),
+                selectinload(TicketNotification.activity).selectinload(TicketActivity.actor),
+                selectinload(TicketNotification.activity).selectinload(TicketActivity.ticket),
             )
             .order_by(TicketActivity.created_at, TicketActivity.id)
         )
         if recipient_id is not None:
-            statement = statement.where(
-                TicketNotification.recipient_id == recipient_id
-            )
+            statement = statement.where(TicketNotification.recipient_id == recipient_id)
         if ticket_id is not None:
-            statement = statement.where(
-                TicketActivity.ticket_id == ticket_id
-            )
+            statement = statement.where(TicketActivity.ticket_id == ticket_id)
         return list(db.scalars(statement).all())
 
 
@@ -262,9 +252,7 @@ def workspace(client, session_factory, attachment_storage):
         upload_public=lambda ticket_id, actor, **kwargs: _upload_public(
             client, headers[actor], ticket_id, **kwargs
         ),
-        notifications=lambda **kwargs: _notification_rows(
-            session_factory, **kwargs
-        ),
+        notifications=lambda **kwargs: _notification_rows(session_factory, **kwargs),
     )
 
 
@@ -359,13 +347,9 @@ def test_notification_unique_recipient_activity(db_session):
     db_session.add(activity)
     db_session.commit()
 
-    db_session.add(
-        TicketNotification(recipient_id=admin.id, activity_id=activity.id)
-    )
+    db_session.add(TicketNotification(recipient_id=admin.id, activity_id=activity.id))
     db_session.commit()
-    db_session.add(
-        TicketNotification(recipient_id=admin.id, activity_id=activity.id)
-    )
+    db_session.add(TicketNotification(recipient_id=admin.id, activity_id=activity.id))
     with pytest.raises(IntegrityError):
         db_session.commit()
     db_session.rollback()
@@ -464,9 +448,7 @@ def test_deleting_activity_cascades_notifications(db_session):
     )
     db_session.add(activity)
     db_session.flush()
-    notification = TicketNotification(
-        recipient_id=admin.id, activity_id=activity.id
-    )
+    notification = TicketNotification(recipient_id=admin.id, activity_id=activity.id)
     db_session.add(notification)
     db_session.commit()
     notification_id = notification.id
@@ -516,9 +498,7 @@ def test_deleting_ticket_cascades_through_activity(db_session):
     )
     db_session.add(activity)
     db_session.flush()
-    notification = TicketNotification(
-        recipient_id=admin.id, activity_id=activity.id
-    )
+    notification = TicketNotification(recipient_id=admin.id, activity_id=activity.id)
     db_session.add(notification)
     db_session.commit()
     notification_id = notification.id
@@ -568,9 +548,7 @@ def test_deleting_recipient_cascades_notifications(db_session):
     )
     db_session.add(activity)
     db_session.flush()
-    notification = TicketNotification(
-        recipient_id=admin.id, activity_id=activity.id
-    )
+    notification = TicketNotification(recipient_id=admin.id, activity_id=activity.id)
     db_session.add(notification)
     db_session.commit()
     notification_id = notification.id
@@ -621,20 +599,15 @@ def test_assignment_notifies_new_agent_and_skips_noop(workspace):
 
     response = workspace.assign(ticket["id"], workspace.agent.id)
     assert response.status_code == 200, response.text
-    assert len(
-        workspace.notifications(
-            recipient_id=workspace.agent.id, ticket_id=ticket["id"]
-        )
-    ) == 1
+    assert (
+        len(workspace.notifications(recipient_id=workspace.agent.id, ticket_id=ticket["id"])) == 1
+    )
 
 
 def test_reassignment_notifies_only_new_agent(workspace):
     ticket = workspace.create_ticket()
     assert workspace.assign(ticket["id"], workspace.agent.id).status_code == 200
-    assert (
-        workspace.assign(ticket["id"], workspace.other_agent.id).status_code
-        == 200
-    )
+    assert workspace.assign(ticket["id"], workspace.other_agent.id).status_code == 200
 
     agent_notifications = workspace.notifications(
         recipient_id=workspace.agent.id, ticket_id=ticket["id"]
@@ -651,9 +624,7 @@ def test_customer_message_notifies_assigned_agent(workspace):
     ticket = workspace.create_ticket()
     assert workspace.assign(ticket["id"], workspace.agent.id).status_code == 200
 
-    response = workspace.post_message(
-        ticket["id"], "customer", "A new public question"
-    )
+    response = workspace.post_message(ticket["id"], "customer", "A new public question")
     assert response.status_code == 201, response.text
 
     notifications = workspace.notifications(ticket_id=ticket["id"])
@@ -670,9 +641,7 @@ def test_customer_message_notifies_assigned_agent(workspace):
 def test_unassigned_customer_message_notifies_active_admins(workspace):
     ticket = workspace.create_ticket()
 
-    response = workspace.post_message(
-        ticket["id"], "customer", "No agent has been assigned yet"
-    )
+    response = workspace.post_message(ticket["id"], "customer", "No agent has been assigned yet")
     assert response.status_code == 201, response.text
 
     notifications = [
@@ -713,9 +682,7 @@ def test_staff_messages_notify_customer_and_admin_reply_notifies_agent(workspace
     ticket = workspace.create_ticket()
     assert workspace.assign(ticket["id"], workspace.agent.id).status_code == 200
 
-    admin_reply = workspace.post_message(
-        ticket["id"], "admin", "An administrator is helping"
-    )
+    admin_reply = workspace.post_message(ticket["id"], "admin", "An administrator is helping")
     assert admin_reply.status_code == 201, admin_reply.text
 
     notifications = [
@@ -729,9 +696,7 @@ def test_staff_messages_notify_customer_and_admin_reply_notifies_agent(workspace
     }
     assert workspace.admin.id not in _recipient_ids(notifications)
 
-    agent_reply = workspace.post_message(
-        ticket["id"], "agent", "The assigned agent is helping"
-    )
+    agent_reply = workspace.post_message(ticket["id"], "agent", "The assigned agent is helping")
     assert agent_reply.status_code == 201, agent_reply.text
 
     notifications = [
@@ -744,9 +709,7 @@ def test_staff_messages_notify_customer_and_admin_reply_notifies_agent(workspace
         for notification in notifications
         if notification.activity.details["message_id"] == agent_reply.json()["id"]
     ]
-    assert _recipient_ids(agent_reply_notifications) == {
-        workspace.customer.id
-    }
+    assert _recipient_ids(agent_reply_notifications) == {workspace.customer.id}
     assert workspace.agent.id not in _recipient_ids(agent_reply_notifications)
 
 
@@ -785,18 +748,14 @@ def test_status_change_notifies_customer_and_applicable_agent(workspace):
         and notification.activity.details["from_status"] == "in_progress"
         and notification.activity.details["to_status"] == "pending"
     ]
-    assert _recipient_ids(agent_status_notifications) == {
-        workspace.customer.id
-    }
+    assert _recipient_ids(agent_status_notifications) == {workspace.customer.id}
 
 
 def test_internal_notes_notify_staff_only(workspace):
     ticket = workspace.create_ticket()
     assert workspace.assign(ticket["id"], workspace.agent.id).status_code == 200
 
-    admin_note = workspace.post_note(
-        ticket["id"], "admin", "Confidential admin note"
-    )
+    admin_note = workspace.post_note(ticket["id"], "admin", "Confidential admin note")
     assert admin_note.status_code == 201, admin_note.text
 
     note_notifications = [
@@ -811,35 +770,28 @@ def test_internal_notes_notify_staff_only(workspace):
     assert workspace.admin.id not in _recipient_ids(note_notifications)
     assert workspace.customer.id not in _recipient_ids(note_notifications)
 
-    agent_note = workspace.post_note(
-        ticket["id"], "agent", "Confidential agent note"
-    )
+    agent_note = workspace.post_note(ticket["id"], "agent", "Confidential agent note")
     assert agent_note.status_code == 201, agent_note.text
 
     agent_note_notifications = [
         notification
         for notification in workspace.notifications(ticket_id=ticket["id"])
         if notification.activity.event_type == "internal_note_created"
-        and notification.activity.details["internal_note_id"]
-        == agent_note.json()["id"]
+        and notification.activity.details["internal_note_id"] == agent_note.json()["id"]
     ]
     assert _recipient_ids(agent_note_notifications) == {
         workspace.admin.id,
         workspace.second_admin.id,
     }
     assert workspace.agent.id not in _recipient_ids(agent_note_notifications)
-    assert workspace.customer.id not in _recipient_ids(
-        agent_note_notifications
-    )
+    assert workspace.customer.id not in _recipient_ids(agent_note_notifications)
 
 
 def test_standalone_public_attachments_notify_counterpart(workspace):
     ticket = workspace.create_ticket()
     assert workspace.assign(ticket["id"], workspace.agent.id).status_code == 200
 
-    customer_upload = workspace.upload_public(
-        ticket["id"], "customer", filename="customer.pdf"
-    )
+    customer_upload = workspace.upload_public(ticket["id"], "customer", filename="customer.pdf")
     assert customer_upload.status_code == 201, customer_upload.text
 
     attachment_notifications = [
@@ -849,9 +801,7 @@ def test_standalone_public_attachments_notify_counterpart(workspace):
     ]
     assert _recipient_ids(attachment_notifications) == {workspace.agent.id}
 
-    admin_upload = workspace.upload_public(
-        ticket["id"], "admin", filename="admin.pdf"
-    )
+    admin_upload = workspace.upload_public(ticket["id"], "admin", filename="admin.pdf")
     assert admin_upload.status_code == 201, admin_upload.text
 
     attachment_notifications = [
@@ -863,29 +813,22 @@ def test_standalone_public_attachments_notify_counterpart(workspace):
     assert workspace.agent.id in _recipient_ids(attachment_notifications)
     assert workspace.admin.id not in _recipient_ids(attachment_notifications)
 
-    agent_upload = workspace.upload_public(
-        ticket["id"], "agent", filename="agent.pdf"
-    )
+    agent_upload = workspace.upload_public(ticket["id"], "agent", filename="agent.pdf")
     assert agent_upload.status_code == 201, agent_upload.text
 
     latest_attachment_notifications = [
         notification
         for notification in workspace.notifications(ticket_id=ticket["id"])
         if notification.activity.event_type == "public_attachment_uploaded"
-        and notification.activity.details["attachment_id"]
-        == agent_upload.json()["id"]
+        and notification.activity.details["attachment_id"] == agent_upload.json()["id"]
     ]
-    assert _recipient_ids(latest_attachment_notifications) == {
-        workspace.customer.id
-    }
+    assert _recipient_ids(latest_attachment_notifications) == {workspace.customer.id}
 
 
 def test_message_linked_attachment_does_not_duplicate_notification(workspace):
     ticket = workspace.create_ticket()
     assert workspace.assign(ticket["id"], workspace.agent.id).status_code == 200
-    message = workspace.post_message(
-        ticket["id"], "customer", "See the attached file"
-    )
+    message = workspace.post_message(ticket["id"], "customer", "See the attached file")
     assert message.status_code == 201, message.text
 
     before = workspace.notifications(ticket_id=ticket["id"])
@@ -900,8 +843,7 @@ def test_message_linked_attachment_does_not_duplicate_notification(workspace):
     after = workspace.notifications(ticket_id=ticket["id"])
     assert len(after) == len(before)
     assert not any(
-        notification.activity.event_type == "public_attachment_uploaded"
-        for notification in after
+        notification.activity.event_type == "public_attachment_uploaded" for notification in after
     )
 
 
@@ -928,9 +870,7 @@ def test_priority_content_edits_and_attachment_deletes_create_no_notifications(
     assert edit.status_code == 200, edit.text
     assert len(workspace.notifications(ticket_id=ticket["id"])) == baseline
 
-    upload = workspace.upload_public(
-        ticket["id"], "customer", filename="delete-me.pdf"
-    )
+    upload = workspace.upload_public(ticket["id"], "customer", filename="delete-me.pdf")
     assert upload.status_code == 201, upload.text
     after_upload = len(workspace.notifications(ticket_id=ticket["id"]))
     delete = workspace.client.delete(
@@ -957,9 +897,7 @@ def test_internal_attachments_create_no_additional_notifications(workspace):
     assert len(workspace.notifications(ticket_id=ticket["id"])) == baseline
 
 
-def test_notification_creation_failure_rolls_back_ticket_creation(
-    workspace, monkeypatch
-):
+def test_notification_creation_failure_rolls_back_ticket_creation(workspace, monkeypatch):
     def fail(*args, **kwargs):
         raise RuntimeError("notification insertion failed")
 
@@ -972,9 +910,7 @@ def test_notification_creation_failure_rolls_back_ticket_creation(
     with workspace.session_factory() as db:
         customer = db.get(User, workspace.customer.id)
         before = db.scalar(
-            select(func.count())
-            .select_from(Ticket)
-            .where(Ticket.customer_id == customer.id)
+            select(func.count()).select_from(Ticket).where(Ticket.customer_id == customer.id)
         )
         with pytest.raises(RuntimeError):
             ticket_service.create_ticket(
@@ -988,17 +924,13 @@ def test_notification_creation_failure_rolls_back_ticket_creation(
             )
         db.rollback()
         after = db.scalar(
-            select(func.count())
-            .select_from(Ticket)
-            .where(Ticket.customer_id == customer.id)
+            select(func.count()).select_from(Ticket).where(Ticket.customer_id == customer.id)
         )
 
     assert after == before
 
 
-def test_notification_creation_failure_rolls_back_message(
-    workspace, monkeypatch
-):
+def test_notification_creation_failure_rolls_back_message(workspace, monkeypatch):
     ticket = workspace.create_ticket()
     with workspace.session_factory() as db:
         before_messages = db.scalar(
@@ -1046,9 +978,7 @@ def test_notification_creation_failure_rolls_back_message(
     assert after_activity == before_activity
 
 
-def test_commit_failure_rolls_back_status_and_notification(
-    workspace, monkeypatch
-):
+def test_commit_failure_rolls_back_status_and_notification(workspace, monkeypatch):
     ticket = workspace.create_ticket()
     assert workspace.assign(ticket["id"], workspace.agent.id).status_code == 200
     with workspace.session_factory() as db:
@@ -1096,9 +1026,5 @@ def test_commit_failure_rolls_back_status_and_notification(
 def test_notification_service_missing_notification_raises(workspace):
     with workspace.session_factory() as db:
         admin = db.get(User, workspace.admin.id)
-        with pytest.raises(
-            ticket_notification_service.TicketNotificationNotFoundError
-        ):
-            ticket_notification_service.get_visible_notification(
-                db, 999_999, admin
-            )
+        with pytest.raises(ticket_notification_service.TicketNotificationNotFoundError):
+            ticket_notification_service.get_visible_notification(db, 999_999, admin)

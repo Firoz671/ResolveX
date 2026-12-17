@@ -178,9 +178,7 @@ def _validate_ticket(ticket: Ticket, session: Session) -> None:
 
 
 @event.listens_for(Session, "before_flush")
-def validate_ticket_references(
-    session: Session, flush_context: object, instances: object
-) -> None:
+def validate_ticket_references(session: Session, flush_context: object, instances: object) -> None:
     for obj in list(session.new) + list(session.dirty):
         if isinstance(obj, Ticket):
             _validate_ticket(obj, session)

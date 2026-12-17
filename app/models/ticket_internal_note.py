@@ -52,8 +52,5 @@ class TicketInternalNote(Base):
         back_populates="internal_note",
         cascade="all, delete-orphan",
         passive_deletes=True,
-        order_by=(
-            "TicketInternalNoteAttachment.created_at, "
-            "TicketInternalNoteAttachment.id"
-        ),
+        order_by=("TicketInternalNoteAttachment.created_at, TicketInternalNoteAttachment.id"),
     )

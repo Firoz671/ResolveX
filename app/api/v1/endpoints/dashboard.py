@@ -65,13 +65,9 @@ def get_dashboard_agent_performance(
     current_user: User = Depends(require_staff),
 ):
     try:
-        return dashboard_service.get_agent_performance(
-            db, current_user, filters
-        )
+        return dashboard_service.get_agent_performance(db, current_user, filters)
     except dashboard_service.DashboardForbiddenError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)
-        ) from exc
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
 
 
 @router.get("/customers", response_model=DashboardCustomerInsights)

@@ -141,9 +141,7 @@ def test_deleting_message_author_is_restricted(db_session):
     agent = create_user(db_session, UserRole.AGENT, "agent@example.com")
     category = create_category(db_session)
     ticket = create_ticket(db_session, customer, category)
-    db_session.add(
-        TicketMessage(ticket=ticket, author=agent, body="Agent reply")
-    )
+    db_session.add(TicketMessage(ticket=ticket, author=agent, body="Agent reply"))
     db_session.commit()
 
     with pytest.raises(IntegrityError):

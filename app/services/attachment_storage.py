@@ -19,9 +19,7 @@ class AttachmentStorage:
     Keys are server-generated and deliberately independent of user filenames.
     """
 
-    _KEY_PATTERN = re.compile(
-        r"^(public|internal)/[0-9a-f]{2}/[0-9a-f]{2}/[0-9a-f]{32}$"
-    )
+    _KEY_PATTERN = re.compile(r"^(public|internal)/[0-9a-f]{2}/[0-9a-f]{2}/[0-9a-f]{32}$")
     _SCOPES = frozenset({"public", "internal"})
 
     def __init__(self, root: str | Path) -> None:
@@ -76,9 +74,7 @@ class AttachmentStorage:
             # Cleanup is best effort and must not hide the original failure.
             pass
 
-    def resolve_key(
-        self, key: str, scope: str | None = None, require_exists: bool = True
-    ) -> Path:
+    def resolve_key(self, key: str, scope: str | None = None, require_exists: bool = True) -> Path:
         if not self._KEY_PATTERN.fullmatch(key):
             raise InvalidStorageKeyError("Invalid attachment storage key")
         if scope is not None and not key.startswith(f"{scope}/"):
