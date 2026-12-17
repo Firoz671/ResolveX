@@ -1,0 +1,43 @@
+[tool.ruff]
+target-version = "py314"
+line-length = 100
+extend-exclude = ["migrations"]
+
+[tool.ruff.lint]
+select = ["B", "E", "F", "I"]
+# FastAPI's dependency-injection idiom places Depends(...) in argument defaults.
+ignore = [
+    "B008",
+    # Exception chaining is a pre-existing style choice; changing it is outside
+    # the scope of the tooling baseline.
+    "B904",
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["app"]
+
+[tool.ruff.format]
+quote-style = "double"
+
+[tool.mypy]
+python_version = "3.14"
+files = ["app"]
+exclude = ["^migrations/"]
+check_untyped_defs = true
+no_implicit_optional = true
+warn_redundant_casts = true
+warn_unused_ignores = true
+
+[tool.bandit]
+exclude_dirs = ["migrations", "tests"]
+
+[tool.pip-audit]
+# pip-audit 2.10.1 has no configuration-file support. The canonical invocation
+# is defined by the pip-audit hook in .pre-commit-config.yaml:
+#   pip-audit --strict --require-hashes -r requirements.txt
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "redis_integration: requires a real Redis server configured via TEST_REDIS_URL",
+]

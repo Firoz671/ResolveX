@@ -1,11 +1,12 @@
 from collections.abc import Generator
 
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordBearer
 from jwt.exceptions import InvalidTokenError
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from app.core.rate_limit import RateLimiter, get_active_rate_limiter
 from app.core.security import decode_access_token
 from app.db.session import SessionLocal
 from app.models.user import User, UserRole
@@ -26,6 +27,16 @@ def get_attachment_storage() -> AttachmentStorage:
     return AttachmentStorage(settings.attachment_storage_dir)
 
 
+def get_client_ip(request: Request) -> str:
+    if request.client is None or not request.client.host:
+        return "unknown"
+    return request.client.host
+
+
+def get_rate_limiter() -> RateLimiter:
+    return get_active_rate_limiter()
+
+
 def get_current_user(
     token: str = Depends(oauth2_scheme),
     db: Session = Depends(get_db),
@@ -41,7 +52,7 @@ def get_current_user(
         if not isinstance(subject, str) or not subject:
             raise credentials_exception
         user_id = int(subject)
-    except (InvalidTokenError, ValueError, TypeError):
+    except InvalidTokenError, ValueError, TypeError:
         raise credentials_exception
 
     user = db.get(User, user_id)

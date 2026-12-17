@@ -1,0 +1,224 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  PYTHON_VERSION: "3.14"
+  # Import-time application settings for CI only. These are dummy values, not
+  # production credentials, and are never printed.
+  ENVIRONMENT: "test"
+  SECRET_KEY: "ci-only-0123456789abcdef0123456789abcdef"
+
+jobs:
+  quality:
+    name: Quality
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+
+      - name: Install development lock
+        run: >-
+          python -m pip install --disable-pip-version-check --require-hashes
+          -r requirements-dev.txt
+
+      - name: Ruff lint
+        run: python -m ruff check .
+
+      - name: Ruff format check
+        run: python -m ruff format --check .
+
+      - name: Mypy
+        run: python -m mypy app
+
+  tests:
+    name: Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      redis:
+        image: redis:7.4-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+
+      - name: Install development lock
+        run: >-
+          python -m pip install --disable-pip-version-check --require-hashes
+          -r requirements-dev.txt
+
+      - name: Run pytest with coverage
+        env:
+          # Tests use their own in-memory SQLite database; this keeps any
+          # import-time engine from touching a file in the workspace.
+          DATABASE_URL: sqlite://
+          # Enables the real-Redis rate-limit integration tests.
+          TEST_REDIS_URL: redis://localhost:6379/0
+        run: >-
+          python -m pytest
+          --cov=app
+          --cov-report=term-missing
+          --cov-report=xml:coverage.xml
+          --cov-fail-under=80
+
+      - name: Upload coverage report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage
+          path: coverage.xml
+          if-no-files-found: warn
+
+  database:
+    name: Database
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+
+      - name: Install development lock
+        run: >-
+          python -m pip install --disable-pip-version-check --require-hashes
+          -r requirements-dev.txt
+
+      - name: Validate migrations on a fresh SQLite database
+        env:
+          DATABASE_URL: sqlite:///${{ runner.temp }}/ci.db
+        run: |
+          rm -f "$RUNNER_TEMP/ci.db"
+          python -m alembic upgrade head
+          python -m alembic check
+
+      - name: Verify the migration chain has a single head
+        run: |
+          heads="$(python -m alembic heads)"
+          printf '%s\n' "$heads"
+          test "$(printf '%s\n' "$heads" | grep -c '(head)')" -eq 1
+
+  postgresql:
+    name: PostgreSQL
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: resolvex
+          POSTGRES_PASSWORD: resolvex
+          POSTGRES_DB: resolvex
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U resolvex -d resolvex"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql+psycopg://resolvex:resolvex@localhost:5432/resolvex
+      TEST_DATABASE_URL: postgresql+psycopg://resolvex:resolvex@localhost:5432/resolvex
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+
+      - name: Install development lock
+        run: >-
+          python -m pip install --disable-pip-version-check --require-hashes
+          -r requirements-dev.txt
+
+      - name: Validate migrations on a fresh PostgreSQL database
+        run: |
+          python -m alembic upgrade head
+          python -m alembic check
+
+      - name: Verify the migration chain has a single head
+        run: |
+          heads="$(python -m alembic heads)"
+          printf '%s\n' "$heads"
+          test "$(printf '%s\n' "$heads" | grep -c '(head)')" -eq 1
+
+      - name: Run the application tests against PostgreSQL
+        run: python -m pytest
+
+  security:
+    name: Security
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+
+      - name: Install development lock
+        run: >-
+          python -m pip install --disable-pip-version-check --require-hashes
+          -r requirements-dev.txt
+
+      - name: Audit runtime dependencies
+        run: python -m pip_audit --strict --require-hashes -r requirements.txt
+
+      - name: Scan for secrets
+        uses: gitleaks/gitleaks-action@v3
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Only needed for organization-owned repositories.
+          GITLEAKS_LICENSE: ${{ secrets.GITLEAKS_LICENSE }}
+          GITLEAKS_ENABLE_COMMENTS: "false"

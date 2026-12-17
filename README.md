@@ -1,7 +1,8 @@
 # ResolveX API
 
 Helpdesk & Customer Support Management API built with FastAPI, SQLAlchemy 2.0,
-SQLite, Alembic, JWT authentication and Argon2 password hashing.
+SQLite (default) or PostgreSQL 17, Alembic, JWT authentication and Argon2
+password hashing.
 
 ## Phase 1
 - FastAPI application foundation
@@ -130,8 +131,50 @@ Copy-Item .env.example .env
 python -c "import secrets; print(secrets.token_urlsafe(48))"
 ```
 
-Put the generated value in `SECRET_KEY` inside `.env`. Do not commit `.env`.
-For production, set `DEBUG=False`.
+Set `ENVIRONMENT` in `.env` (required; use `development` locally). Put the
+generated value in `SECRET_KEY` inside `.env`. Do not commit `.env`.
+For staging and production, use `ENVIRONMENT=production` or
+`ENVIRONMENT=staging`, set `DEBUG=False`, and configure a PostgreSQL
+`DATABASE_URL` and `REDIS_URL`; see the production checklist below.
+
+### Environment and secret configuration
+
+`ENVIRONMENT` is required and accepts `development`, `test`, `staging` or
+`production`. It has no default, so the application fails at startup if it is
+missing or invalid. `.env` is loaded from the project root, independent of the
+current working directory; real environment variables take precedence.
+
+`SECRET_KEY` is required, must be at least 32 characters and must not be a known
+placeholder such as the value shipped in `.env.example`. Startup validation
+rejects placeholders and short keys. The `SECRET_KEY` value is masked in
+settings representations and is not included in configuration validation
+errors.
+
+Production configuration checklist:
+
+- Set `ENVIRONMENT=production` (or `staging`).
+- Set `DEBUG=False`.
+- Generate a unique `SECRET_KEY` of at least 32 characters and keep it out of
+  source control.
+- Set an explicit PostgreSQL `DATABASE_URL`, for example
+  `postgresql+psycopg://resolvex:CHANGE_ME@localhost:5432/resolvex`.
+  SQLite URLs are rejected in staging and production.
+- Set an explicit `REDIS_URL` using `redis://` or `rediss://`. Staging and
+  production require Redis for shared authentication rate-limit state, must
+  pass a `PING` at application startup, and reject startup if Redis is
+  unavailable. Keep Redis credentials out of source control and logs.
+- Use only `HS256`, `HS384` or `HS512` for `ALGORITHM`, with
+  `ACCESS_TOKEN_EXPIRE_MINUTES` greater than zero.
+- Keep `JWT_ISSUER=resolvex` and `JWT_AUDIENCE=resolvex-api` consistent across
+  all instances of the same deployment.
+- Rotating `SECRET_KEY` invalidates all existing access tokens, so users must
+  sign in again.
+- Existing tokens issued before this release lack the required `iss`, `aud`,
+  `jti` and `typ` claims and are rejected. This is a hard cutover: after
+  deployment every user must log in again to receive a new token.
+
+If you already have an older `.env` without `ENVIRONMENT`, add
+`ENVIRONMENT=development` before starting the application locally.
 
 Attachment settings:
 
@@ -146,6 +189,148 @@ The storage directory is ignored by Git. Keep it outside any web server static
 root. For production, use a dedicated private volume or object storage rather
 than a directory served directly by the application.
 
+### HTTP request limits and security headers
+
+- `MAX_REQUEST_BODY_SIZE_BYTES` defaults to **1 MiB** and caps the total JSON or
+  form request body at the ASGI layer. The application rejects oversized
+  requests with **413** before endpoint authentication.
+- Both attachment upload routes override the global cap to
+  `ATTACHMENT_MAX_SIZE_BYTES + 64 KiB` to allow for multipart boundaries and
+  headers. The attachment service still enforces the 10 MiB file limit and
+  returns its existing 413 response for a file that is one byte over the limit.
+- A request with a known `Content-Length` above the cap is rejected before the
+  body is read. Chunked requests without `Content-Length` are counted while the
+  endpoint reads the body and are rejected once the cumulative size exceeds the
+  cap. An endpoint that does not read a request body cannot apply the
+  application-level check, so a reverse-proxy body limit is still recommended.
+- Every HTTP response from application middleware includes
+  `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY` and
+  `Referrer-Policy: no-referrer`. Attachment downloads keep their additional
+  `Content-Security-Policy`, `Cache-Control: private, no-store` and
+  `Cross-Origin-Resource-Policy: same-origin` headers.
+- Set `HSTS_MAX_AGE_SECONDS` only when the API is served exclusively over
+  HTTPS; it is disabled by default. Example for one year:
+  `HSTS_MAX_AGE_SECONDS=31536000`.
+- Validation errors return **422** without the submitted `input` values, so
+  passwords and other user-provided values are not echoed back.
+- In `ENVIRONMENT=production`, `/docs`, `/redoc` and `/openapi.json` are
+  disabled. They remain available in development and test.
+- Configure a request-body limit at the reverse proxy as well (for example
+  nginx `client_max_body_size`, Caddy request-body limits, or the equivalent).
+  This provides defense in depth for chunked or unread request bodies.
+
+```dotenv
+MAX_REQUEST_BODY_SIZE_BYTES=1048576
+# HSTS_MAX_AGE_SECONDS=31536000
+```
+
+
+### Database configuration
+
+SQLite remains the default for development and test. PostgreSQL 17 is required
+for staging and production and is supported through the `psycopg` driver
+included in the runtime lock:
+
+```dotenv
+DATABASE_URL=postgresql+psycopg://resolvex:CHANGE_ME@localhost:5432/resolvex
+```
+
+The PostgreSQL engine uses a 5-connection pool with 10 overflow connections, a
+30-second pool wait, a 1-hour recycle interval, pre-ping, and UTC sessions. The
+SQLite engine enables WAL journaling, a 5-second busy timeout and foreign-key
+enforcement. To run the test suite against PostgreSQL, point
+`TEST_DATABASE_URL` at a disposable database:
+
+```powershell
+$env:TEST_DATABASE_URL="postgresql+psycopg://resolvex:CHANGE_ME@localhost:5432/resolvex_test"
+pytest -q
+```
+
+Tests create and drop their tables, so the target database must be dedicated to
+the test run. Without `TEST_DATABASE_URL`, the suite uses in-memory SQLite. The
+test suite sets `ENVIRONMENT=test`, a test-only secret and `DATABASE_URL` from
+`TEST_DATABASE_URL` before importing the application, so it does not depend on
+your local `.env`.
+
+### Authentication rate limiting and Redis
+
+Authentication endpoints use fixed-window rate limiting with these defaults:
+
+| Endpoint | Bucket | Limit | Window |
+|---|---|---:|---:|
+| `POST /api/v1/auth/login` | Per client IP (all attempts) | 20 | 900 seconds |
+| `POST /api/v1/auth/login` | Per normalized account (failed attempts) | 10 | 900 seconds |
+| `POST /api/v1/auth/register` | Per client IP (all attempts) | 5 | 3600 seconds |
+
+- Limits and windows are configurable through
+  `LOGIN_RATE_LIMIT_IP_ATTEMPTS`, `LOGIN_RATE_LIMIT_IP_WINDOW_SECONDS`,
+  `LOGIN_RATE_LIMIT_ACCOUNT_ATTEMPTS`,
+  `LOGIN_RATE_LIMIT_ACCOUNT_WINDOW_SECONDS`,
+  `REGISTER_RATE_LIMIT_IP_ATTEMPTS` and
+  `REGISTER_RATE_LIMIT_IP_WINDOW_SECONDS`. All must be positive integers.
+- Failed login attempts are counted for both existing and unknown accounts.
+  Account identifiers are normalized and hashed before storage in Redis, so raw
+  email addresses are not used as Redis keys.
+- Rate-limited requests return **429** with a generic detail and a positive
+  `Retry-After` header. If the shared Redis backend fails at runtime, staging
+  and production fail closed with a generic **503** response.
+- Development and test use a thread-safe in-memory limiter by default. Setting
+  `REDIS_URL` explicitly in development/test enables the Redis backend for
+  local testing.
+- Staging and production require `REDIS_URL` and ping Redis during application
+  startup; startup fails if Redis is unavailable. The client is closed during
+  application shutdown. Redis URLs are stored as secrets and are never logged.
+- Login performs a dummy Argon2 verification for unknown accounts so unknown
+  email and incorrect password responses are identical with no early
+  short-circuit. Inactive accounts still return **403** only after valid
+  credentials.
+
+Redis configuration:
+
+```dotenv
+REDIS_URL=rediss://resolvex:CHANGE_ME@redis.example:6380/0
+LOGIN_RATE_LIMIT_IP_ATTEMPTS=20
+LOGIN_RATE_LIMIT_IP_WINDOW_SECONDS=900
+LOGIN_RATE_LIMIT_ACCOUNT_ATTEMPTS=10
+LOGIN_RATE_LIMIT_ACCOUNT_WINDOW_SECONDS=900
+REGISTER_RATE_LIMIT_IP_ATTEMPTS=5
+REGISTER_RATE_LIMIT_IP_WINDOW_SECONDS=3600
+```
+
+#### Client IP and trusted proxies
+
+Rate limiting uses the ASGI client's resolved IP address (`request.client.host`)
+and does not trust arbitrary `X-Forwarded-For` headers. When the API runs behind
+a reverse proxy, configure Uvicorn's trusted-proxy support so it rewrites the
+ASGI client address only for known proxies, for example:
+
+```powershell
+uvicorn app.main:app --proxy-headers --forwarded-allow-ips="10.0.0.10"
+```
+
+Replace the example with the actual reverse-proxy address or network. Do not
+use `--forwarded-allow-ips="*"` on an internet-facing service. No application
+setting trusts arbitrary forwarding headers or guesses production proxy
+addresses.
+
+### JWT hardening
+
+New access tokens contain `sub`, `iat`, `exp`, `iss`, `aud`, `jti` and `typ`,
+with the JWT header `typ=JWT`. Defaults are `JWT_ISSUER=resolvex` and
+`JWT_AUDIENCE=resolvex-api`; `jti` is a unique UUID per token and payload `typ`
+must be `access`.
+
+Token verification requires every listed claim, checks the signature and the
+configured algorithm allowlist, verifies issuer and audience, requires payload
+`typ=access` and a valid UUID `jti`, and preserves expiry, subject and active
+user checks. Missing, malformed, partial, tampered or expired tokens receive
+the existing generic **401** response. Role authorization remains driven by the
+current database user record.
+
+This release uses a hard cutover with no legacy grace period and no token
+revocation/denylist store. Tokens issued before deployment that lack the new
+claims are rejected, so all users must log in again after deployment.
+
 Run migrations and start the API:
 
 ```powershell
@@ -153,11 +338,52 @@ alembic upgrade head
 uvicorn app.main:app --reload
 ```
 
-Open http://127.0.0.1:8000/docs
+Open http://127.0.0.1:8000/docs (development and test only; disabled in production).
 
 The `ticket_categories` table is seeded by the Phase 2 migration with
 `General`, `Technical Support`, `Billing` and `Account Issues`. Tickets can only
 reference an existing active category.
+
+## Development dependencies and tooling
+
+Runtime dependencies are pinned in `requirements.txt`. Development and test
+dependencies are pinned in `requirements-dev.txt`, which also includes the
+runtime lock. To work on the project:
+
+```powershell
+pip install -r requirements-dev.txt
+pre-commit install
+```
+
+`requirements.in` and `requirements-dev.in` are the source dependency lists.
+Regenerate both hashed, cross-platform locks with uv 0.13.15:
+
+```powershell
+uv pip compile requirements.in --universal --generate-hashes --python-version 3.14 --output-file requirements.txt
+uv pip compile requirements-dev.in --universal --generate-hashes --python-version 3.14 --output-file requirements-dev.txt
+```
+
+Quality checks:
+
+```powershell
+ruff check .
+ruff format --check .
+mypy app
+bandit -c pyproject.toml -q -r app
+pip-audit --strict --require-hashes -r requirements.txt
+pre-commit run --all-files
+```
+
+The pre-commit configuration runs Ruff and Bandit on every commit, mypy before
+a push, and pip-audit in the manual stage:
+
+```powershell
+pre-commit run mypy --hook-stage pre-push --all-files
+pre-commit run pip-audit --hook-stage manual --all-files
+```
+
+Migrations are excluded from Ruff, mypy and Bandit because they are historical,
+generated schema revisions.
 
 ## Create an initial admin
 
@@ -169,11 +395,25 @@ The script prompts for name, email and password. Keep the admin credentials secu
 
 ## Tests
 
+Install the development lock first (`pip install -r requirements-dev.txt`), then:
+
 ```powershell
 pytest -q
 ```
 
-The suite currently contains 464 tests covering authentication, role visibility,
+The Redis rate-limiter integration tests execute the real Lua script against a
+server configured by `TEST_REDIS_URL` and skip when it is unset. CI provides a
+Redis service; locally, point it at a disposable Redis database:
+
+```powershell
+$env:TEST_REDIS_URL = "redis://localhost:6379/0"
+pytest tests/test_rate_limit_redis.py -q
+```
+
+The integration tests use unique `test:rate-limit:*` keys and delete them
+afterwards.
+
+The suite currently contains 676 tests covering authentication, role visibility,
 creation, editing, assignment, lifecycle transitions, priority updates, search,
 filters, sorting, pagination, ticket conversations, internal notes, attachments,
 activity timeline, dashboard aggregates and metrics, invalid input, database
@@ -210,10 +450,12 @@ alembic check
 - `POST /api/v1/auth/login` — public OAuth2 password form
   (`username` = email, `password` = password).
   - **200**: `{"access_token": "...", "token_type": "bearer"}`.
-  - **401** for invalid credentials; **403** for an inactive account.
+  - **401** for invalid credentials; **403** for an inactive account;
+    **429** with `Retry-After` when rate-limited; **503** if Redis-backed rate
+    limiting is unavailable.
 - `GET /api/v1/auth/me` — authenticated.
-  - **200** with the current user; **401** for a missing, invalid, expired or
-    inactive-user token.
+  - **200** with the current user; **401** for a missing, invalid, expired,
+    malformed or inactive-user token.
 
 User responses contain `id`, `full_name`, `email`, `role`, `is_active`,
 `created_at` and `updated_at`. Password hashes are never returned.
@@ -587,6 +829,8 @@ are never listed or downloaded through public attachment endpoints.
 ### Attachment validation and limits
 
 - Maximum size: **10 MiB**, enforced while reading the upload stream.
+- Upload routes cap the total multipart request at the attachment limit plus
+  64 KiB of overhead; the global JSON/form cap is 1 MiB by default.
 - Zero-byte uploads are rejected.
 - Allowed extensions: `.pdf`, `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.txt`,
   `.csv`, `.docx`, `.xlsx`.
@@ -618,7 +862,8 @@ are never listed or downloaded through public attachment endpoints.
   ticket that is no longer open, posting a message to a closed ticket,
   uploading/deleting a public attachment on a closed ticket, or deleting an
   internal-note attachment on a closed ticket.
-- **413 Content Too Large** — attachment exceeds the configured maximum size.
+- **413 Content Too Large** — the request body exceeds the global limit, or an
+  attachment exceeds the configured maximum size.
 - **415 Unsupported Media Type** — unsupported, mismatched or unsafe attachment
   content.
 - **422 Unprocessable Content** — schema validation failure, invalid enum value,
@@ -627,11 +872,42 @@ are never listed or downloaded through public attachment endpoints.
 
 ## Security notes
 
-- Generate a unique `SECRET_KEY` for every environment and never commit `.env`.
+- Generate a unique `SECRET_KEY` of at least 32 characters for every
+  environment and never commit `.env`.
+- `ENVIRONMENT` is required. Staging and production reject `DEBUG=True`, weak or
+  placeholder secrets, SQLite database URLs, and missing or invalid `REDIS_URL`
+  values at startup.
+- Authentication rate limiting protects login and registration with configurable
+  per-IP and per-account fixed windows, generic **429** responses and positive
+  `Retry-After` headers. Redis is required for shared state in staging and
+  production; runtime Redis failures fail closed with a generic **503**.
+- `REDIS_URL` is a secret, supports only `redis://` or `rediss://`, and its
+  credentials are never logged. Account rate-limit keys hash normalized email
+  addresses before storage.
+- Login uses dummy Argon2 verification for unknown accounts so unknown-email and
+  wrong-password responses are identical. Inactive accounts still return **403**
+  only after valid credentials.
+- Client IP rate limiting uses the ASGI client address and ignores arbitrary
+  `X-Forwarded-For` headers; configure Uvicorn trusted proxies explicitly for
+  deployments behind a reverse proxy.
+- Access tokens include `iss`, `aud`, `jti` and `typ=access` plus the `JWT`
+  header type, and all claims are required and validated. Legacy tokens without
+  these claims are rejected at deployment; users must log in again.
+- Passwords, access tokens, Redis credentials and raw email addresses are not
+  written to application logs.
 - If `.env` was previously tracked, untrack it (`git rm --cached .env`), rotate
   the secret and purge it from repository history before sharing the repository.
-- If a secret key is exposed, rotate it immediately; existing JWTs become invalid.
+- If a secret key is exposed, rotate it immediately; all existing access tokens
+  become invalid.
 - Keep `DEBUG=False` in production.
+- Baseline security headers are added to application responses; attachment
+  downloads retain their stricter CSP, no-store and same-origin resource policy.
+- Global and per-upload request-body limits reject oversized bodies with **413**
+  before authentication. Keep the reverse-proxy body limit aligned with the
+  application limits.
+- HSTS is opt-in and must only be enabled for HTTPS-only deployments.
+- Validation errors redact submitted `input` values from **422** responses.
+- Production disables `/docs`, `/redoc` and `/openapi.json`.
 - Ticket visibility is enforced in the service layer for listing, detail and all
   staff actions; agents cannot act on unassigned or another agent's tickets.
 - Internal notes are staff-only and enforced in both the route dependency and
