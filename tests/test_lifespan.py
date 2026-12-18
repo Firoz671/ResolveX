@@ -66,3 +66,20 @@ def test_lifespan_cleans_up_when_shutdown_raises(monkeypatch):
         asyncio.run(run_lifespan())
 
     assert events == ["redis.close", "engine.dispose"]
+
+
+def test_lifespan_closes_attachment_storage_after_engine(monkeypatch):
+    events: list[str] = []
+    limiter = RecordingLimiter(events)
+    monkeypatch.setattr(main_module, "engine", RecordingEngine(events))
+    monkeypatch.setattr(main_module, "initialize_rate_limiter", lambda _settings: limiter)
+    monkeypatch.setattr(
+        main_module,
+        "close_attachment_storage",
+        lambda: events.append("attachments.close"),
+    )
+
+    with TestClient(main_module.app) as client:
+        assert client.get("/api/v1/health").status_code == 200
+
+    assert events == ["redis.close", "engine.dispose", "attachments.close"]

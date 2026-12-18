@@ -8,6 +8,11 @@ from app.core.config import DEFAULT_DATABASE_URL, PROJECT_ROOT, Settings
 TEST_SECRET = "test-only-0123456789abcdef0123456789abcdef"
 POSTGRES_URL = "postgresql+psycopg://resolvex:placeholder@localhost:5432/resolvex"
 REDIS_URL = "redis://localhost:6379/0"
+R2_ACCOUNT_ID = "test-account-id"
+R2_BUCKET_NAME = "resolvex-test-attachments"
+R2_ACCESS_KEY_ID = "test-access-key-id"
+R2_SECRET_ACCESS_KEY = "test-secret-access-key-value"
+R2_ENDPOINT_URL = "https://test-account-id.r2.cloudflarestorage.com"
 
 
 def build_settings(**overrides: object) -> Settings:
@@ -18,6 +23,18 @@ def build_settings(**overrides: object) -> Settings:
     }
     values.update(overrides)
     return Settings(_env_file=None, **values)
+
+
+def build_r2_settings(**overrides: object) -> Settings:
+    values: dict[str, object] = {
+        "attachment_storage_backend": "r2",
+        "r2_account_id": R2_ACCOUNT_ID,
+        "r2_bucket_name": R2_BUCKET_NAME,
+        "r2_access_key_id": R2_ACCESS_KEY_ID,
+        "r2_secret_access_key": R2_SECRET_ACCESS_KEY,
+    }
+    values.update(overrides)
+    return build_settings(**values)
 
 
 def test_environment_is_required(monkeypatch):
@@ -342,3 +359,231 @@ def test_jwt_issuer_and_audience_defaults_and_overrides():
 def test_empty_jwt_issuer_or_audience_is_rejected(field: str, value: str):
     with pytest.raises(ValidationError):
         build_settings(**{field: value})
+
+
+def test_attachment_storage_defaults_to_local_without_r2_settings():
+    settings = build_settings()
+
+    assert settings.attachment_storage_backend == "local"
+    assert settings.r2_account_id is None
+    assert settings.r2_bucket_name is None
+    assert settings.r2_access_key_id is None
+    assert settings.r2_secret_access_key is None
+    assert settings.r2_endpoint_url is None
+
+
+def test_local_attachment_storage_does_not_require_r2_settings():
+    settings = build_settings(attachment_storage_backend="local")
+
+    assert settings.attachment_storage_backend == "local"
+    assert settings.r2_endpoint_url is None
+
+
+def test_valid_r2_configuration_is_accepted():
+    settings = build_settings(
+        attachment_storage_backend="r2",
+        r2_account_id=R2_ACCOUNT_ID,
+        r2_bucket_name=R2_BUCKET_NAME,
+        r2_access_key_id=R2_ACCESS_KEY_ID,
+        r2_secret_access_key=R2_SECRET_ACCESS_KEY,
+    )
+
+    assert settings.attachment_storage_backend == "r2"
+    assert settings.r2_account_id == R2_ACCOUNT_ID
+    assert settings.r2_bucket_name == R2_BUCKET_NAME
+    assert settings.r2_endpoint_url is None
+    assert settings.r2_access_key_id is not None
+    assert settings.r2_access_key_id.get_secret_value() == R2_ACCESS_KEY_ID
+    assert settings.r2_secret_access_key is not None
+    assert settings.r2_secret_access_key.get_secret_value() == R2_SECRET_ACCESS_KEY
+
+
+def test_custom_https_r2_endpoint_is_accepted():
+    settings = build_settings(
+        attachment_storage_backend="r2",
+        r2_account_id=R2_ACCOUNT_ID,
+        r2_bucket_name=R2_BUCKET_NAME,
+        r2_access_key_id=R2_ACCESS_KEY_ID,
+        r2_secret_access_key=R2_SECRET_ACCESS_KEY,
+        r2_endpoint_url=f"  {R2_ENDPOINT_URL}  ",
+    )
+
+    assert settings.r2_endpoint_url == R2_ENDPOINT_URL
+
+
+@pytest.mark.parametrize(
+    ("field", "env_name"),
+    [
+        ("r2_account_id", "R2_ACCOUNT_ID"),
+        ("r2_bucket_name", "R2_BUCKET_NAME"),
+        ("r2_access_key_id", "R2_ACCESS_KEY_ID"),
+        ("r2_secret_access_key", "R2_SECRET_ACCESS_KEY"),
+    ],
+)
+def test_r2_backend_requires_complete_configuration(field: str, env_name: str):
+    r2_values: dict[str, object] = {
+        "attachment_storage_backend": "r2",
+        "r2_account_id": R2_ACCOUNT_ID,
+        "r2_bucket_name": R2_BUCKET_NAME,
+        "r2_access_key_id": R2_ACCESS_KEY_ID,
+        "r2_secret_access_key": R2_SECRET_ACCESS_KEY,
+    }
+    r2_values[field] = None
+
+    with pytest.raises(ValidationError, match=env_name):
+        build_settings(**r2_values)
+
+
+@pytest.mark.parametrize("field", ["r2_access_key_id", "r2_secret_access_key"])
+@pytest.mark.parametrize("value", ["", "   "])
+def test_empty_r2_credentials_are_rejected(field: str, value: str):
+    r2_values: dict[str, object] = {
+        "attachment_storage_backend": "r2",
+        "r2_account_id": R2_ACCOUNT_ID,
+        "r2_bucket_name": R2_BUCKET_NAME,
+        "r2_access_key_id": R2_ACCESS_KEY_ID,
+        "r2_secret_access_key": R2_SECRET_ACCESS_KEY,
+    }
+    r2_values[field] = value
+
+    with pytest.raises(ValidationError):
+        build_settings(**r2_values)
+
+
+def test_invalid_attachment_storage_backend_is_rejected():
+    with pytest.raises(ValidationError, match="attachment_storage_backend"):
+        build_settings(attachment_storage_backend="s3")
+
+
+@pytest.mark.parametrize(
+    "endpoint_url",
+    [
+        "http://test-account-id.r2.cloudflarestorage.com",
+        "s3://test-account-id.r2.cloudflarestorage.com",
+        "https://",
+        "https://test-account-id.r2.cloudflarestorage.com:not-a-port",
+        "not-a-url",
+    ],
+)
+def test_non_https_r2_endpoint_is_rejected(endpoint_url: str):
+    with pytest.raises(ValidationError, match="R2_ENDPOINT_URL"):
+        build_settings(
+            attachment_storage_backend="r2",
+            r2_account_id=R2_ACCOUNT_ID,
+            r2_bucket_name=R2_BUCKET_NAME,
+            r2_access_key_id=R2_ACCESS_KEY_ID,
+            r2_secret_access_key=R2_SECRET_ACCESS_KEY,
+            r2_endpoint_url=endpoint_url,
+        )
+
+
+@pytest.mark.parametrize(
+    "userinfo",
+    [
+        "user@",
+        "user:password@",
+        ":password@",
+        "@",
+    ],
+)
+def test_r2_endpoint_rejects_username_or_password(userinfo: str):
+    with pytest.raises(ValidationError, match="R2_ENDPOINT_URL"):
+        build_r2_settings(
+            r2_endpoint_url=f"https://{userinfo}test-account-id.r2.cloudflarestorage.com"
+        )
+
+
+@pytest.mark.parametrize("path", ["/attachments", "/nested/path", "//"])
+def test_r2_endpoint_rejects_non_root_path(path: str):
+    with pytest.raises(ValidationError, match="R2_ENDPOINT_URL"):
+        build_r2_settings(r2_endpoint_url=f"https://test-account-id.r2.cloudflarestorage.com{path}")
+
+
+@pytest.mark.parametrize("query", ["?token=secret", "?bucket=resolvex"])
+def test_r2_endpoint_rejects_query_string(query: str):
+    with pytest.raises(ValidationError, match="R2_ENDPOINT_URL"):
+        build_r2_settings(
+            r2_endpoint_url=f"https://test-account-id.r2.cloudflarestorage.com{query}"
+        )
+
+
+@pytest.mark.parametrize("fragment", ["#section", "#access-token"])
+def test_r2_endpoint_rejects_fragment(fragment: str):
+    with pytest.raises(ValidationError, match="R2_ENDPOINT_URL"):
+        build_r2_settings(
+            r2_endpoint_url=f"https://test-account-id.r2.cloudflarestorage.com{fragment}"
+        )
+
+
+@pytest.mark.parametrize(
+    "hostname",
+    [
+        "bad_host.example.com",
+        "-bad.example.com",
+        "bad-.example.com",
+        ".example.com",
+        "example..com",
+    ],
+)
+def test_r2_endpoint_rejects_invalid_hostname(hostname: str):
+    with pytest.raises(ValidationError, match="R2_ENDPOINT_URL"):
+        build_r2_settings(r2_endpoint_url=f"https://{hostname}")
+
+
+@pytest.mark.parametrize("endpoint_url", [R2_ENDPOINT_URL, f"{R2_ENDPOINT_URL}/"])
+def test_valid_https_r2_endpoint_is_accepted(endpoint_url: str):
+    settings = build_r2_settings(r2_endpoint_url=endpoint_url)
+
+    assert settings.r2_endpoint_url == endpoint_url
+
+
+def test_r2_configuration_is_masked_in_settings_representations():
+    settings = build_settings(
+        attachment_storage_backend="r2",
+        r2_account_id=R2_ACCOUNT_ID,
+        r2_bucket_name=R2_BUCKET_NAME,
+        r2_access_key_id=R2_ACCESS_KEY_ID,
+        r2_secret_access_key=R2_SECRET_ACCESS_KEY,
+    )
+
+    assert R2_ACCESS_KEY_ID not in repr(settings)
+    assert R2_SECRET_ACCESS_KEY not in repr(settings)
+    assert R2_ACCESS_KEY_ID not in str(settings.r2_access_key_id)
+    assert R2_SECRET_ACCESS_KEY not in str(settings.r2_secret_access_key)
+    assert R2_ACCESS_KEY_ID not in repr(settings.model_dump())
+    assert R2_SECRET_ACCESS_KEY not in repr(settings.model_dump())
+    assert R2_ACCESS_KEY_ID not in settings.model_dump_json()
+    assert R2_SECRET_ACCESS_KEY not in settings.model_dump_json()
+
+
+def test_r2_validation_errors_do_not_expose_submitted_credentials():
+    with pytest.raises(ValidationError) as exc_info:
+        build_settings(
+            attachment_storage_backend="r2",
+            r2_account_id=R2_ACCOUNT_ID,
+            r2_bucket_name=R2_BUCKET_NAME,
+            r2_access_key_id="submitted-access-key-id",
+        )
+
+    assert "submitted-access-key-id" not in str(exc_info.value)
+    assert R2_SECRET_ACCESS_KEY not in str(exc_info.value)
+
+
+def test_r2_configuration_is_loaded_from_environment(monkeypatch):
+    monkeypatch.setenv("ATTACHMENT_STORAGE_BACKEND", "r2")
+    monkeypatch.setenv("R2_ACCOUNT_ID", R2_ACCOUNT_ID)
+    monkeypatch.setenv("R2_BUCKET_NAME", R2_BUCKET_NAME)
+    monkeypatch.setenv("R2_ACCESS_KEY_ID", R2_ACCESS_KEY_ID)
+    monkeypatch.setenv("R2_SECRET_ACCESS_KEY", R2_SECRET_ACCESS_KEY)
+    monkeypatch.setenv("R2_ENDPOINT_URL", R2_ENDPOINT_URL)
+
+    settings = Settings(_env_file=None, environment="test", secret_key=TEST_SECRET)
+
+    assert settings.attachment_storage_backend == "r2"
+    assert settings.r2_account_id == R2_ACCOUNT_ID
+    assert settings.r2_bucket_name == R2_BUCKET_NAME
+    assert settings.r2_endpoint_url == R2_ENDPOINT_URL
+    assert settings.r2_access_key_id is not None
+    assert settings.r2_access_key_id.get_secret_value() == R2_ACCESS_KEY_ID
+    assert settings.r2_secret_access_key is not None
+    assert settings.r2_secret_access_key.get_secret_value() == R2_SECRET_ACCESS_KEY

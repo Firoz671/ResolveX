@@ -1,7 +1,10 @@
 import os
 import re
 import uuid
+from dataclasses import dataclass, field
 from pathlib import Path
+from types import TracebackType
+from typing import BinaryIO, Protocol, Self, runtime_checkable
 
 
 class AttachmentStorageError(Exception):
@@ -10,6 +13,64 @@ class AttachmentStorageError(Exception):
 
 class InvalidStorageKeyError(AttachmentStorageError):
     """Raised when a storage key is malformed or escapes the storage root."""
+
+
+@dataclass
+class AttachmentDownload:
+    """A stored attachment ready to be served.
+
+    Local storage returns a filesystem path. Remote backends return a readable
+    binary stream and optional content length. Callers must call close() (or
+    use the context manager) so stream-backed downloads release resources.
+    """
+
+    path: Path | None = None
+    stream: BinaryIO | None = None
+    content_length: int | None = None
+    _closed: bool = field(default=False, init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        if (self.path is None) == (self.stream is None):
+            raise ValueError("AttachmentDownload requires exactly one of path or stream")
+        if self.content_length is not None and self.content_length < 0:
+            raise ValueError("AttachmentDownload content length must not be negative")
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        if self.stream is not None:
+            self.stream.close()
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        self.close()
+
+
+@runtime_checkable
+class AttachmentStorageBackend(Protocol):
+    """Operations required by attachment upload, download, and deletion flows."""
+
+    def new_key(self, scope: str) -> str: ...
+
+    def temp_path(self) -> Path: ...
+
+    def commit_temp(self, temp_path: Path, key: str) -> Path | None: ...
+
+    def discard_temp(self, temp_path: Path) -> None: ...
+
+    def open_download(self, key: str, scope: str | None = None) -> AttachmentDownload: ...
+
+    def delete_key(self, key: str, scope: str | None = None) -> bool: ...
+
+    def exists(self, key: str, scope: str | None = None) -> bool: ...
 
 
 class AttachmentStorage:
@@ -86,6 +147,14 @@ class AttachmentStorage:
         if require_exists and not candidate.is_file():
             raise AttachmentStorageError("Stored attachment is unavailable")
         return candidate
+
+    def open_download(self, key: str, scope: str | None = None) -> AttachmentDownload:
+        path = self.resolve_key(key, scope=scope)
+        try:
+            content_length = path.stat().st_size
+        except OSError as exc:
+            raise AttachmentStorageError("Stored attachment is unavailable") from exc
+        return AttachmentDownload(path=path, content_length=content_length)
 
     def delete_key(self, key: str, scope: str | None = None) -> bool:
         path = self.resolve_key(key, scope=scope, require_exists=False)

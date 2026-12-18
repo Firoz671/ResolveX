@@ -7,6 +7,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
+from app.api.deps import close_attachment_storage
 from app.api.v1.router import api_router
 from app.core.config import settings
 from app.core.http_security import SecurityHeadersMiddleware
@@ -92,7 +93,10 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
                 finally:
                     limiter.close()
         finally:
-            engine.dispose()
+            try:
+                engine.dispose()
+            finally:
+                close_attachment_storage()
 
 
 app = FastAPI(

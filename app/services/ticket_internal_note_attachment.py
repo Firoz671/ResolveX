@@ -15,7 +15,11 @@ from app.services.attachment_errors import (
     AttachmentForbiddenError,
     AttachmentNotFoundError,
 )
-from app.services.attachment_storage import AttachmentStorage, AttachmentStorageError
+from app.services.attachment_storage import (
+    AttachmentDownload,
+    AttachmentStorageBackend,
+    AttachmentStorageError,
+)
 from app.services.attachment_validation import store_upload
 from app.services.ticket_activity import record_activity
 from app.services.ticket_internal_note import get_staff_ticket
@@ -23,11 +27,11 @@ from app.services.ticket_internal_note import get_staff_ticket
 logger = logging.getLogger(__name__)
 
 
-def _delete_stored_file(storage: AttachmentStorage, storage_key: str, scope: str) -> None:
+def _delete_stored_file(storage: AttachmentStorageBackend, storage_key: str, scope: str) -> None:
     try:
         storage.delete_key(storage_key, scope=scope)
     except AttachmentStorageError:
-        logger.exception("Failed to delete stored attachment %s", storage_key)
+        logger.warning("Failed to delete stored attachment")
 
 
 def _get_note(db: Session, ticket_id: int, note_id: int, user: User) -> TicketInternalNote:
@@ -44,7 +48,7 @@ def create_internal_note_attachment(
     note_id: int,
     upload: UploadFile,
     user: User,
-    storage: AttachmentStorage,
+    storage: AttachmentStorageBackend,
 ) -> TicketInternalNoteAttachment:
     note = _get_note(db, ticket_id, note_id, user)
 
@@ -137,11 +141,11 @@ def get_internal_note_attachment_for_download(
     note_id: int,
     attachment_id: int,
     user: User,
-    storage: AttachmentStorage,
-):
+    storage: AttachmentStorageBackend,
+) -> tuple[TicketInternalNoteAttachment, AttachmentDownload]:
     attachment = get_internal_note_attachment(db, ticket_id, note_id, attachment_id, user)
-    path = storage.resolve_key(attachment.storage_key, scope="internal")
-    return attachment, path
+    download = storage.open_download(attachment.storage_key, scope="internal")
+    return attachment, download
 
 
 def delete_internal_note_attachment(
@@ -150,7 +154,7 @@ def delete_internal_note_attachment(
     note_id: int,
     attachment_id: int,
     user: User,
-    storage: AttachmentStorage,
+    storage: AttachmentStorageBackend,
 ) -> None:
     note = _get_note(db, ticket_id, note_id, user)
     attachment = db.scalar(

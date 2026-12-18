@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from fastapi import UploadFile
 
-    from app.services.attachment_storage import AttachmentStorage
+    from app.services.attachment_storage import AttachmentStorageBackend
 
 
 MAX_ATTACHMENT_SIZE = 10 * 1024 * 1024
@@ -327,7 +327,7 @@ def validate_attachment(
 
 def store_upload(
     upload: "UploadFile",
-    storage: "AttachmentStorage",
+    storage: "AttachmentStorageBackend",
     scope: str,
     max_size: int = MAX_ATTACHMENT_SIZE,
 ) -> tuple[str, ValidatedAttachment]:

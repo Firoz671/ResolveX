@@ -37,8 +37,9 @@ production deployment guide.
 - Staff-only internal notes with a dedicated model and table
 - Internal notes are isolated from customer-facing message and ticket responses
 - Public ticket attachments and staff-only internal-note attachments
-- Private local attachment storage with separate `public/` and `internal/`
-  prefixes, server-generated UUID keys and SHA-256 checksums
+- Private attachment storage (local filesystem or Cloudflare R2) with separate
+  `public/` and `internal/` prefixes, server-generated UUID keys and SHA-256
+  checksums
 - Signature-based content validation, filename sanitization and a 10 MiB limit
 - Attachment downloads are served as private, non-cacheable attachments with
   `X-Content-Type-Options: nosniff`
@@ -189,15 +190,22 @@ If you already have an older `.env` without `ENVIRONMENT`, add
 Attachment settings:
 
 ```dotenv
-# Private path outside app/ and any static mount.
+# local (default) or r2. The r2 backend requires the R2_* settings from .env.example.
+ATTACHMENT_STORAGE_BACKEND=local
+# Private path for the local backend, outside app/ and any static mount.
 ATTACHMENT_STORAGE_DIR=./storage/attachments
 # Maximum upload size; the hard upper bound is 10 MiB (10485760 bytes).
 ATTACHMENT_MAX_SIZE_BYTES=10485760
 ```
 
-The storage directory is ignored by Git. Keep it outside any web server static
-root. For production, use a dedicated private volume or object storage rather
-than a directory served directly by the application.
+The local storage directory is ignored by Git. Keep it outside any web server
+static root. For production, use a dedicated private volume (local backend) or
+a private Cloudflare R2 bucket (`ATTACHMENT_STORAGE_BACKEND=r2` with
+`R2_ACCOUNT_ID`, `R2_BUCKET_NAME`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`
+and optional `R2_ENDPOINT_URL`). The R2 backend is required on hosts with an
+ephemeral filesystem such as Render Free. See
+[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md#cloudflare-r2-deployment) for bucket
+privacy, credential, backup, migration and smoke-test requirements.
 
 ### HTTP request limits and security headers
 
@@ -360,9 +368,11 @@ reference an existing active category.
 ## Production deployment (Docker)
 
 The production image is based on Python 3.14 slim, runs as non-root UID/GID
-`10001`, installs only the hashed `requirements.txt`, exposes port 8000 and
-serves with configurable Uvicorn workers and trusted proxy headers. Build and
-run it from the repository root:
+`10001`, installs only the hashed `requirements.txt` and serves with
+configurable Uvicorn workers and trusted proxy headers. The listener defaults to
+port `8000` for local Docker, but both `CMD` and `HEALTHCHECK` honor `$PORT`,
+so a host such as Render can inject its own port (`10000` by default). Build
+and run it from the repository root:
 
 ```sh
 docker build --tag resolvex:4.1 .
@@ -376,10 +386,23 @@ docker run --detach --name resolvex \
 Use `/api/v1/health` for liveness and `/api/v1/ready` for readiness. Production
 disables `/docs`, `/redoc` and `/openapi.json`. See
 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for required environment variables
-(including one-off migration jobs), non-root storage permissions, reverse-proxy
-and request-size alignment, worker sizing and the approximately 15 database
-connections per worker, migrations, PostgreSQL and attachment backup/restore,
-rollback guidance and common operational failures.
+(including one-off migration jobs), local volume permissions, Cloudflare R2
+bucket and credential setup, reverse-proxy and request-size alignment, worker
+sizing and the approximately 15 database connections per worker, migrations,
+PostgreSQL and attachment backup/restore, rollback guidance and common
+operational failures.
+
+Render runs the same image as a Docker web service bound to its injected
+`PORT`. Because Render's filesystem is ephemeral, configure
+`ATTACHMENT_STORAGE_BACKEND=r2` with a private Cloudflare R2 bucket rather than
+a local attachment volume, and use `WEB_CONCURRENCY=1` and
+`FORWARDED_ALLOW_IPS=*` on the Free plan. Render Free is suitable for
+evaluation and staging only: free Postgres expires after 30 days, free Key
+Value is in-memory, services spin down after idle periods, and instance hours,
+bandwidth and outbound traffic are limited. Verify current provider quotas and
+payment-method/overage terms before deploying; the step-by-step Render and R2
+guides are in
+[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md#render-deployment).
 
 ## Development dependencies and tooling
 

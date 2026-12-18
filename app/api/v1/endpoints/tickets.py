@@ -1,5 +1,7 @@
 import logging
-from typing import Annotated, NoReturn
+from collections.abc import Iterator
+from typing import Annotated, BinaryIO, NoReturn, Protocol
+from urllib.parse import quote
 
 from fastapi import (
     APIRouter,
@@ -12,8 +14,9 @@ from fastapi import (
     UploadFile,
     status,
 )
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from sqlalchemy.orm import Session
+from starlette.types import Receive, Scope, Send
 
 from app.api.deps import (
     get_attachment_storage,
@@ -61,7 +64,11 @@ from app.services.attachment_errors import (
     AttachmentForbiddenError,
     AttachmentNotFoundError,
 )
-from app.services.attachment_storage import AttachmentStorage, AttachmentStorageError
+from app.services.attachment_storage import (
+    AttachmentDownload,
+    AttachmentStorageBackend,
+    AttachmentStorageError,
+)
 from app.services.attachment_validation import (
     AttachmentTooLargeError,
     AttachmentValidationError,
@@ -79,6 +86,104 @@ _ATTACHMENT_DOWNLOAD_HEADERS = {
 }
 
 _ATTACHMENT_REQUEST_BODY_LIMIT = settings.attachment_max_size_bytes + (64 * 1024)
+_ATTACHMENT_STREAM_CHUNK_SIZE = 64 * 1024
+
+
+class _DownloadableAttachment(Protocol):
+    content_type: str
+    original_filename: str
+
+
+def _close_attachment_download(download: AttachmentDownload) -> None:
+    try:
+        download.close()
+    except Exception:
+        logger.warning("Failed to close attachment download stream")
+
+
+def _content_disposition(filename: str) -> str:
+    encoded_filename = quote(filename)
+    if encoded_filename != filename:
+        return f"attachment; filename*=utf-8''{encoded_filename}"
+    return f'attachment; filename="{filename}"'
+
+
+def _iter_attachment_download(download: AttachmentDownload) -> Iterator[bytes]:
+    stream: BinaryIO | None = download.stream
+    failure: BaseException | None = None
+    try:
+        if stream is None:
+            raise AttachmentStorageError("Stored attachment is unavailable")
+        while True:
+            try:
+                chunk = stream.read(_ATTACHMENT_STREAM_CHUNK_SIZE)
+            except Exception as exc:
+                failure = exc
+                break
+            if not chunk:
+                break
+            yield chunk
+    finally:
+        _close_attachment_download(download)
+    if failure is not None:
+        logger.warning(
+            "Attachment download stream read failed (%s)",
+            type(failure).__name__,
+        )
+        raise AttachmentStorageError("Stored attachment is unavailable") from None
+
+
+class _AttachmentStreamingResponse(StreamingResponse):
+    def __init__(
+        self,
+        download: AttachmentDownload,
+        *,
+        media_type: str,
+        headers: dict[str, str],
+    ) -> None:
+        self._download = download
+        super().__init__(
+            _iter_attachment_download(download),
+            media_type=media_type,
+            headers=headers,
+        )
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            _close_attachment_download(self._download)
+
+
+def _attachment_download_response(
+    attachment: _DownloadableAttachment,
+    download: AttachmentDownload,
+) -> FileResponse | StreamingResponse:
+    if download.path is not None:
+        download.close()
+        return FileResponse(
+            download.path,
+            media_type=attachment.content_type,
+            filename=attachment.original_filename,
+            content_disposition_type="attachment",
+            headers=_ATTACHMENT_DOWNLOAD_HEADERS,
+        )
+
+    try:
+        if download.stream is None:
+            raise AttachmentStorageError("Stored attachment is unavailable")
+        headers = dict(_ATTACHMENT_DOWNLOAD_HEADERS)
+        headers["Content-Disposition"] = _content_disposition(attachment.original_filename)
+        if download.content_length is not None:
+            headers["Content-Length"] = str(download.content_length)
+        return _AttachmentStreamingResponse(
+            download,
+            media_type=attachment.content_type,
+            headers=headers,
+        )
+    except Exception:
+        _close_attachment_download(download)
+        raise
 
 
 @router.post("", response_model=TicketRead, status_code=status.HTTP_201_CREATED)
@@ -320,7 +425,7 @@ def _raise_attachment_http_error(exc: Exception) -> NoReturn:
             status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, detail=str(exc)
         ) from exc
     if isinstance(exc, AttachmentStorageError):
-        logger.error("Attachment storage failure", exc_info=exc)
+        logger.error("Attachment storage failure (%s)", type(exc).__name__)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Attachment storage is unavailable",
@@ -365,7 +470,7 @@ def upload_ticket_attachment(
     message_id: int | None = Form(default=None, gt=0),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
-    storage: AttachmentStorage = Depends(get_attachment_storage),
+    storage: AttachmentStorageBackend = Depends(get_attachment_storage),
 ):
     try:
         return ticket_attachment_service.create_attachment(
@@ -406,22 +511,15 @@ def download_ticket_attachment(
     attachment_id: int,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
-    storage: AttachmentStorage = Depends(get_attachment_storage),
+    storage: AttachmentStorageBackend = Depends(get_attachment_storage),
 ):
     try:
-        attachment, path = ticket_attachment_service.get_attachment_for_download(
+        attachment, download = ticket_attachment_service.get_attachment_for_download(
             db, ticket_id, attachment_id, current_user, storage
         )
+        return _attachment_download_response(attachment, download)
     except Exception as exc:
         _raise_attachment_http_error(exc)
-
-    return FileResponse(
-        path,
-        media_type=attachment.content_type,
-        filename=attachment.original_filename,
-        content_disposition_type="attachment",
-        headers=_ATTACHMENT_DOWNLOAD_HEADERS,
-    )
 
 
 @router.delete(
@@ -433,7 +531,7 @@ def delete_ticket_attachment(
     attachment_id: int,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
-    storage: AttachmentStorage = Depends(get_attachment_storage),
+    storage: AttachmentStorageBackend = Depends(get_attachment_storage),
 ):
     try:
         ticket_attachment_service.delete_attachment(
@@ -456,7 +554,7 @@ def upload_internal_note_attachment(
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
     current_user: User = Depends(require_staff),
-    storage: AttachmentStorage = Depends(get_attachment_storage),
+    storage: AttachmentStorageBackend = Depends(get_attachment_storage),
 ):
     try:
         return ticket_internal_note_attachment_service.create_internal_note_attachment(
@@ -493,24 +591,17 @@ def download_internal_note_attachment(
     attachment_id: int,
     db: Session = Depends(get_db),
     current_user: User = Depends(require_staff),
-    storage: AttachmentStorage = Depends(get_attachment_storage),
+    storage: AttachmentStorageBackend = Depends(get_attachment_storage),
 ):
     try:
-        attachment, path = (
+        attachment, download = (
             ticket_internal_note_attachment_service.get_internal_note_attachment_for_download(
                 db, ticket_id, note_id, attachment_id, current_user, storage
             )
         )
+        return _attachment_download_response(attachment, download)
     except Exception as exc:
         _raise_attachment_http_error(exc)
-
-    return FileResponse(
-        path,
-        media_type=attachment.content_type,
-        filename=attachment.original_filename,
-        content_disposition_type="attachment",
-        headers=_ATTACHMENT_DOWNLOAD_HEADERS,
-    )
 
 
 @router.delete(
@@ -523,7 +614,7 @@ def delete_internal_note_attachment(
     attachment_id: int,
     db: Session = Depends(get_db),
     current_user: User = Depends(require_staff),
-    storage: AttachmentStorage = Depends(get_attachment_storage),
+    storage: AttachmentStorageBackend = Depends(get_attachment_storage),
 ):
     try:
         ticket_internal_note_attachment_service.delete_internal_note_attachment(

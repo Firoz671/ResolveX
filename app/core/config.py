@@ -1,3 +1,4 @@
+import re
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal, Self
@@ -11,9 +12,18 @@ from sqlalchemy.exc import ArgumentError
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_DATABASE_URL = "sqlite:///./resolvex.db"
 Environment = Literal["development", "test", "staging", "production"]
+AttachmentStorageBackend = Literal["local", "r2"]
 JWTAlgorithm = Literal["HS256", "HS384", "HS512"]
 STRICT_ENVIRONMENTS = frozenset({"staging", "production"})
 PLACEHOLDER_SECRET_FRAGMENTS = ("change_me", "changeme", "secret", "password")
+_HOSTNAME_LABEL = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
+
+
+def _is_valid_hostname(hostname: str) -> bool:
+    normalized = hostname[:-1] if hostname.endswith(".") else hostname
+    if not normalized or len(normalized) > 253:
+        return False
+    return all(_HOSTNAME_LABEL.fullmatch(label) for label in normalized.split("."))
 
 
 class Settings(BaseSettings):
@@ -27,8 +37,14 @@ class Settings(BaseSettings):
     access_token_expire_minutes: int = Field(default=30, gt=0)
     max_request_body_size_bytes: int = Field(default=1024 * 1024, gt=0)
     hsts_max_age_seconds: int | None = Field(default=None, ge=0)
+    attachment_storage_backend: AttachmentStorageBackend = "local"
     attachment_storage_dir: str = "./storage/attachments"
     attachment_max_size_bytes: int = Field(default=10 * 1024 * 1024, gt=0, le=10 * 1024 * 1024)
+    r2_account_id: str | None = None
+    r2_bucket_name: str | None = None
+    r2_access_key_id: SecretStr | None = None
+    r2_secret_access_key: SecretStr | None = None
+    r2_endpoint_url: str | None = None
     redis_url: SecretStr | None = None
     login_rate_limit_ip_attempts: int = Field(default=20, gt=0)
     login_rate_limit_ip_window_seconds: int = Field(default=900, gt=0)
@@ -83,6 +99,72 @@ class Settings(BaseSettings):
         if not normalized:
             raise ValueError("JWT issuer and audience must not be empty")
         return normalized
+
+    @field_validator("r2_account_id", "r2_bucket_name")
+    @classmethod
+    def _normalize_r2_identifier(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("R2 configuration values must not be empty")
+        return normalized
+
+    @field_validator("r2_access_key_id", "r2_secret_access_key")
+    @classmethod
+    def _normalize_r2_credential(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is None:
+            return None
+        normalized = value.get_secret_value().strip()
+        if not normalized:
+            raise ValueError("R2 credentials must not be empty")
+        return SecretStr(normalized)
+
+    @field_validator("r2_endpoint_url")
+    @classmethod
+    def _validate_r2_endpoint_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        raw_url = value.strip()
+        try:
+            parsed = urlsplit(raw_url)
+            _ = parsed.hostname
+            _ = parsed.port
+        except ValueError:
+            raise ValueError("R2_ENDPOINT_URL must be a valid HTTPS URL") from None
+        if parsed.scheme != "https" or not parsed.hostname:
+            raise ValueError("R2_ENDPOINT_URL must use https:// with a host")
+        if parsed.username is not None or parsed.password is not None:
+            raise ValueError("R2_ENDPOINT_URL must not include credentials")
+        if parsed.path not in {"", "/"}:
+            raise ValueError("R2_ENDPOINT_URL must not include a non-root path")
+        if parsed.query:
+            raise ValueError("R2_ENDPOINT_URL must not include a query string")
+        if parsed.fragment:
+            raise ValueError("R2_ENDPOINT_URL must not include a fragment")
+        if not _is_valid_hostname(parsed.hostname):
+            raise ValueError("R2_ENDPOINT_URL must use a valid hostname")
+        return raw_url
+
+    @model_validator(mode="after")
+    def _validate_attachment_storage(self) -> Self:
+        if self.attachment_storage_backend != "r2":
+            return self
+
+        missing: list[str] = []
+        if not self.r2_account_id:
+            missing.append("R2_ACCOUNT_ID")
+        if not self.r2_bucket_name:
+            missing.append("R2_BUCKET_NAME")
+        if self.r2_access_key_id is None:
+            missing.append("R2_ACCESS_KEY_ID")
+        if self.r2_secret_access_key is None:
+            missing.append("R2_SECRET_ACCESS_KEY")
+        if missing:
+            raise ValueError(
+                f"{', '.join(missing)} must be configured when ATTACHMENT_STORAGE_BACKEND=r2"
+            )
+        return self
 
     @model_validator(mode="after")
     def _validate_environment(self) -> Self:

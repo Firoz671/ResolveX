@@ -19,17 +19,21 @@ from app.services.attachment_errors import (
     AttachmentForbiddenError,
     AttachmentNotFoundError,
 )
-from app.services.attachment_storage import AttachmentStorage, AttachmentStorageError
+from app.services.attachment_storage import (
+    AttachmentDownload,
+    AttachmentStorageBackend,
+    AttachmentStorageError,
+)
 from app.services.attachment_validation import store_upload
 
 logger = logging.getLogger(__name__)
 
 
-def _delete_stored_file(storage: AttachmentStorage, storage_key: str, scope: str) -> None:
+def _delete_stored_file(storage: AttachmentStorageBackend, storage_key: str, scope: str) -> None:
     try:
         storage.delete_key(storage_key, scope=scope)
     except AttachmentStorageError:
-        logger.exception("Failed to delete stored attachment %s", storage_key)
+        logger.warning("Failed to delete stored attachment")
 
 
 def create_attachment(
@@ -37,7 +41,7 @@ def create_attachment(
     ticket_id: int,
     upload: UploadFile,
     user: User,
-    storage: AttachmentStorage,
+    storage: AttachmentStorageBackend,
     message_id: int | None = None,
 ) -> TicketAttachment:
     ticket = ticket_service.get_ticket(db, ticket_id, user)
@@ -141,11 +145,11 @@ def get_attachment_for_download(
     ticket_id: int,
     attachment_id: int,
     user: User,
-    storage: AttachmentStorage,
-):
+    storage: AttachmentStorageBackend,
+) -> tuple[TicketAttachment, AttachmentDownload]:
     attachment = get_attachment(db, ticket_id, attachment_id, user)
-    path = storage.resolve_key(attachment.storage_key, scope="public")
-    return attachment, path
+    download = storage.open_download(attachment.storage_key, scope="public")
+    return attachment, download
 
 
 def delete_attachment(
@@ -153,7 +157,7 @@ def delete_attachment(
     ticket_id: int,
     attachment_id: int,
     user: User,
-    storage: AttachmentStorage,
+    storage: AttachmentStorageBackend,
 ) -> None:
     ticket = ticket_service.get_ticket(db, ticket_id, user)
     attachment = db.scalar(

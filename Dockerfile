@@ -9,8 +9,13 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     ENVIRONMENT=production \
     DEBUG=False \
     ATTACHMENT_STORAGE_DIR=/data/attachments \
+    PORT=8000 \
     WEB_CONCURRENCY=2 \
     FORWARDED_ALLOW_IPS=127.0.0.1
+
+# PORT defaults to 8000 for local Docker. Render injects its own PORT
+# (10000 by default), and both the health check and the server command
+# below honor it.
 
 WORKDIR /app
 
@@ -35,8 +40,9 @@ USER resolvex
 EXPOSE 8000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
-    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=3)"
+    CMD python -c "import os, urllib.request; port = os.environ.get('PORT') or '8000'; urllib.request.urlopen('http://127.0.0.1:' + port + '/api/v1/health', timeout=3)"
 
-# Shell form is required so WEB_CONCURRENCY and FORWARDED_ALLOW_IPS are
-# expanded from the container environment at startup.
-CMD ["sh", "-c", "exec python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers \"${WEB_CONCURRENCY:-2}\" --proxy-headers --forwarded-allow-ips \"${FORWARDED_ALLOW_IPS:-127.0.0.1}\""]
+# The shell expands PORT, WEB_CONCURRENCY and FORWARDED_ALLOW_IPS at
+# container start. PORT defaults to 8000 locally; Render supplies its own
+# PORT (10000 by default) and routes traffic to it.
+CMD ["sh", "-c", "exec python -m uvicorn app.main:app --host 0.0.0.0 --port \"${PORT:-8000}\" --workers \"${WEB_CONCURRENCY:-2}\" --proxy-headers --forwarded-allow-ips \"${FORWARDED_ALLOW_IPS:-127.0.0.1}\""]

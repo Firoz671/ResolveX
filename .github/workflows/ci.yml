@@ -292,6 +292,41 @@ jobs:
           test "$(curl --silent --output /dev/null --write-out '%{http_code}' http://127.0.0.1:8000/openapi.json)" = "404"
           test "$(docker exec resolvex-ci id -u)" = "10001"
 
+      - name: Verify container honors non-default PORT
+        run: |
+          set -euo pipefail
+          docker run --detach --name resolvex-ci-port --network host \
+            -e ENVIRONMENT -e DEBUG -e SECRET_KEY -e DATABASE_URL -e REDIS_URL \
+            -e ATTACHMENT_STORAGE_DIR -e PORT=10000 \
+            -e WEB_CONCURRENCY=1 -e FORWARDED_ALLOW_IPS='*' \
+            "$IMAGE"
+          cleanup() {
+            docker logs resolvex-ci-port || true
+            docker rm --force resolvex-ci-port || true
+          }
+          trap cleanup EXIT
+          ready=0
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent --show-error \
+              http://127.0.0.1:10000/api/v1/health > /tmp/health-port.json; then
+              ready=1
+              break
+            fi
+            sleep 1
+          done
+          test "$ready" -eq 1
+          cat /tmp/health-port.json
+          health=unknown
+          for attempt in $(seq 1 18); do
+            health="$(docker inspect --format '{{.State.Health.Status}}' resolvex-ci-port)"
+            if [ "$health" = "healthy" ]; then
+              break
+            fi
+            sleep 5
+          done
+          echo "container health at PORT=10000: $health"
+          test "$health" = "healthy"
+
   security:
     name: Security
     runs-on: ubuntu-latest
