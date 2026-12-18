@@ -82,9 +82,14 @@ def attachment_storage(tmp_path):
     return AttachmentStorage(tmp_path / "attachments")
 
 
+def _reset_test_database() -> None:
+    Base.metadata.drop_all(bind=test_engine)
+    Base.metadata.create_all(bind=test_engine)
+
+
 @pytest.fixture()
 def client(attachment_storage):
-    Base.metadata.create_all(bind=test_engine)
+    _reset_test_database()
 
     def override_get_db():
         db = TestingSessionLocal()
@@ -113,7 +118,7 @@ def session_factory(client):
 
 @pytest.fixture()
 def db_session():
-    Base.metadata.create_all(bind=test_engine)
+    _reset_test_database()
     session = TestingSessionLocal()
     try:
         yield session
