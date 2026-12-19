@@ -21,13 +21,13 @@ from app.services.attachment_storage import (
     InvalidStorageKeyError,
 )
 from app.services.attachment_validation import AttachmentContentMismatchError, store_upload
-from app.services.r2_attachment_storage import R2AttachmentStorage
+from app.services.supabase_attachment_storage import SupabaseAttachmentStorage
 
-ACCOUNT_ID = "test-account-id"
 BUCKET = "resolvex-test-attachments"
 ACCESS_KEY = "test-access-key-id"
 SECRET_KEY = "test-secret-access-key-value"
-ENDPOINT = f"https://{ACCOUNT_ID}.r2.cloudflarestorage.com"
+ENDPOINT = "https://test-project-ref.storage.supabase.co/storage/v1/s3"
+REGION = "ap-northeast-1"
 SENSITIVE_ERROR_TEXT = "sensitive-sdk-message access-secret-value"
 
 
@@ -66,7 +66,7 @@ def _client_error(
     )
 
 
-class FakeR2Client:
+class FakeSupabaseClient:
     def __init__(self) -> None:
         self.objects: dict[tuple[str, str], bytes] = {}
         self.failures: dict[str, BaseException] = {}
@@ -122,17 +122,18 @@ class FakeR2Client:
 
 
 @pytest.fixture
-def fake_client() -> FakeR2Client:
-    return FakeR2Client()
+def fake_client() -> FakeSupabaseClient:
+    return FakeSupabaseClient()
 
 
 @pytest.fixture
-def storage(fake_client: FakeR2Client):
-    instance = R2AttachmentStorage(
-        account_id=ACCOUNT_ID,
+def storage(fake_client: FakeSupabaseClient):
+    instance = SupabaseAttachmentStorage(
         bucket_name=BUCKET,
         access_key_id=ACCESS_KEY,
         secret_access_key=SECRET_KEY,
+        endpoint_url=ENDPOINT,
+        region=REGION,
         client=fake_client,
     )
     try:
@@ -142,7 +143,7 @@ def storage(fake_client: FakeR2Client):
 
 
 def _stage_upload(
-    storage: R2AttachmentStorage,
+    storage: SupabaseAttachmentStorage,
     payload: bytes,
     scope: str = "public",
 ) -> tuple[Path, str]:
@@ -152,35 +153,35 @@ def _stage_upload(
     return temp_path, key
 
 
-def test_r2_storage_satisfies_backend_protocol(storage: R2AttachmentStorage):
+def test_supabase_storage_satisfies_backend_protocol(storage: SupabaseAttachmentStorage):
     assert isinstance(storage, AttachmentStorageBackend)
 
 
-def test_r2_construction_derives_endpoint_and_sets_bounded_client_config(monkeypatch):
-    created_client = FakeR2Client()
+def test_supabase_construction_uses_settings_and_sets_bounded_client_config(monkeypatch):
+    created_client = FakeSupabaseClient()
     captured: dict[str, Any] = {}
 
-    def fake_boto3_client(service_name: str, **kwargs: Any) -> FakeR2Client:
+    def fake_boto3_client(service_name: str, **kwargs: Any) -> FakeSupabaseClient:
         captured["service_name"] = service_name
         captured.update(kwargs)
         return created_client
 
     monkeypatch.setattr(
-        "app.services.r2_attachment_storage.boto3.client",
+        "app.services.supabase_attachment_storage.boto3.client",
         fake_boto3_client,
     )
     settings = SimpleNamespace(
-        r2_account_id=ACCOUNT_ID,
-        r2_bucket_name=BUCKET,
-        r2_access_key_id=SecretStr(ACCESS_KEY),
-        r2_secret_access_key=SecretStr(SECRET_KEY),
-        r2_endpoint_url=None,
+        supabase_storage_bucket_name=BUCKET,
+        supabase_storage_access_key_id=SecretStr(ACCESS_KEY),
+        supabase_storage_secret_access_key=SecretStr(SECRET_KEY),
+        supabase_storage_endpoint_url=ENDPOINT,
+        supabase_storage_region=REGION,
     )
-    storage = R2AttachmentStorage(settings=settings)
+    storage = SupabaseAttachmentStorage(settings=settings)
     try:
         assert captured["service_name"] == "s3"
         assert captured["endpoint_url"] == ENDPOINT
-        assert captured["region_name"] == "auto"
+        assert captured["region_name"] == REGION
         assert captured["aws_access_key_id"] == ACCESS_KEY
         assert captured["aws_secret_access_key"] == SECRET_KEY
         config = captured["config"]
@@ -189,91 +190,112 @@ def test_r2_construction_derives_endpoint_and_sets_bounded_client_config(monkeyp
         assert 0 < config.read_timeout <= 60
         assert 1 <= config.retries["max_attempts"] <= 5
         assert config.signature_version == "s3v4"
+        assert config.s3 == {"addressing_style": "path"}
+        assert config.request_checksum_calculation == "when_required"
+        assert config.response_checksum_validation == "when_required"
         assert storage.bucket_name == BUCKET
         assert storage.endpoint_url == ENDPOINT
+        assert storage.region == REGION
     finally:
         storage.close()
 
 
-def test_r2_construction_uses_configured_https_endpoint(monkeypatch):
-    created_client = FakeR2Client()
+def test_supabase_construction_normalizes_configured_https_endpoint(monkeypatch):
+    created_client = FakeSupabaseClient()
     captured: dict[str, Any] = {}
 
-    def fake_boto3_client(service_name: str, **kwargs: Any) -> FakeR2Client:
+    def fake_boto3_client(service_name: str, **kwargs: Any) -> FakeSupabaseClient:
         captured["service_name"] = service_name
         captured.update(kwargs)
         return created_client
 
     monkeypatch.setattr(
-        "app.services.r2_attachment_storage.boto3.client",
+        "app.services.supabase_attachment_storage.boto3.client",
         fake_boto3_client,
     )
-    custom_endpoint = "https://attachments.example.test"
-    storage = R2AttachmentStorage.from_settings(
+    storage = SupabaseAttachmentStorage.from_settings(
         SimpleNamespace(
-            r2_account_id=ACCOUNT_ID,
-            r2_bucket_name=BUCKET,
-            r2_access_key_id=ACCESS_KEY,
-            r2_secret_access_key=SECRET_KEY,
-            r2_endpoint_url=custom_endpoint,
+            supabase_storage_bucket_name=BUCKET,
+            supabase_storage_access_key_id=ACCESS_KEY,
+            supabase_storage_secret_access_key=SECRET_KEY,
+            supabase_storage_endpoint_url=f"{ENDPOINT}/",
+            supabase_storage_region=f"  {REGION}  ",
         )
     )
     try:
-        assert captured["endpoint_url"] == custom_endpoint
-        assert captured["region_name"] == "auto"
-        assert storage.endpoint_url == custom_endpoint
+        assert captured["endpoint_url"] == ENDPOINT
+        assert captured["region_name"] == REGION
+        assert storage.endpoint_url == ENDPOINT
+        assert storage.region == REGION
     finally:
         storage.close()
 
 
-def test_r2_construction_rejects_non_https_endpoint_without_credentials():
-    submitted = f"http://user:{SECRET_KEY}@attachments.example.test"
-    with pytest.raises(ValueError, match="R2_ENDPOINT_URL") as exc_info:
-        R2AttachmentStorage(
-            account_id=ACCOUNT_ID,
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        f"http://user:{SECRET_KEY}@attachments.example.test/storage/v1/s3",
+        f"https://user:{SECRET_KEY}@attachments.example.test/storage/v1/s3",
+        f"https://attachments.example.test/wrong/{SECRET_KEY}",
+        f"https://bad_host.example.com/storage/v1/s3?token={SECRET_KEY}",
+        f"https://-bad.example.com/storage/v1/s3?token={SECRET_KEY}",
+        f"https://attachments.example.test/storage/v1/s3?token={SECRET_KEY}",
+        f"https://attachments.example.test/storage/v1/s3#token={SECRET_KEY}",
+    ],
+)
+def test_supabase_construction_rejects_invalid_endpoint_without_credentials(endpoint: str):
+    with pytest.raises(ValueError, match="SUPABASE_STORAGE_ENDPOINT_URL") as exc_info:
+        SupabaseAttachmentStorage(
             bucket_name=BUCKET,
             access_key_id=ACCESS_KEY,
             secret_access_key=SECRET_KEY,
-            endpoint_url=submitted,
+            endpoint_url=endpoint,
+            region=REGION,
         )
     assert SECRET_KEY not in str(exc_info.value)
 
 
-def test_r2_construction_requires_bucket_and_credentials(monkeypatch):
-    monkeypatch.setattr(
-        "app.services.r2_attachment_storage.boto3.client",
-        lambda *args, **kwargs: FakeR2Client(),
-    )
-
-    with pytest.raises(ValueError, match="R2_BUCKET_NAME"):
-        R2AttachmentStorage(
-            account_id=ACCOUNT_ID,
+def test_supabase_construction_requires_bucket_endpoint_region_and_credentials():
+    with pytest.raises(ValueError, match="SUPABASE_STORAGE_BUCKET_NAME"):
+        SupabaseAttachmentStorage(
+            endpoint_url=ENDPOINT,
+            region=REGION,
             access_key_id=ACCESS_KEY,
             secret_access_key=SECRET_KEY,
         )
-    with pytest.raises(ValueError, match="R2_ACCOUNT_ID"):
-        R2AttachmentStorage(
+    with pytest.raises(ValueError, match="SUPABASE_STORAGE_ENDPOINT_URL"):
+        SupabaseAttachmentStorage(
             bucket_name=BUCKET,
+            region=REGION,
             access_key_id=ACCESS_KEY,
             secret_access_key=SECRET_KEY,
         )
-    with pytest.raises(ValueError, match="R2_ACCESS_KEY_ID"):
-        R2AttachmentStorage(
-            account_id=ACCOUNT_ID,
+    with pytest.raises(ValueError, match="SUPABASE_STORAGE_REGION"):
+        SupabaseAttachmentStorage(
             bucket_name=BUCKET,
+            endpoint_url=ENDPOINT,
+            access_key_id=ACCESS_KEY,
             secret_access_key=SECRET_KEY,
         )
-    with pytest.raises(ValueError, match="R2_SECRET_ACCESS_KEY") as exc_info:
-        R2AttachmentStorage(
-            account_id=ACCOUNT_ID,
+    with pytest.raises(ValueError, match="SUPABASE_STORAGE_ACCESS_KEY_ID"):
+        SupabaseAttachmentStorage(
             bucket_name=BUCKET,
+            endpoint_url=ENDPOINT,
+            region=REGION,
+            secret_access_key=SECRET_KEY,
+        )
+    with pytest.raises(ValueError, match="SUPABASE_STORAGE_SECRET_ACCESS_KEY") as exc_info:
+        SupabaseAttachmentStorage(
+            bucket_name=BUCKET,
+            endpoint_url=ENDPOINT,
+            region=REGION,
             access_key_id=ACCESS_KEY,
         )
     assert SECRET_KEY not in str(exc_info.value)
 
 
 @pytest.mark.parametrize("scope", ["public", "internal"])
-def test_new_key_preserves_local_key_format(storage: R2AttachmentStorage, scope: str):
+def test_new_key_preserves_local_key_format(storage: SupabaseAttachmentStorage, scope: str):
     keys = {storage.new_key(scope) for _ in range(5)}
     assert len(keys) == 5
     for key in keys:
@@ -284,7 +306,7 @@ def test_new_key_preserves_local_key_format(storage: R2AttachmentStorage, scope:
 
 
 @pytest.mark.parametrize("scope", ["other", "PUBLIC", "", "public/internal"])
-def test_new_key_rejects_unsupported_scope(storage: R2AttachmentStorage, scope: str):
+def test_new_key_rejects_unsupported_scope(storage: SupabaseAttachmentStorage, scope: str):
     with pytest.raises(ValueError, match="Unsupported attachment scope"):
         storage.new_key(scope)
 
@@ -303,8 +325,8 @@ INVALID_KEYS = [
 @pytest.mark.parametrize("operation", ["open_download", "delete_key", "exists"])
 @pytest.mark.parametrize("key", INVALID_KEYS)
 def test_invalid_keys_are_rejected_before_sdk_calls(
-    storage: R2AttachmentStorage,
-    fake_client: FakeR2Client,
+    storage: SupabaseAttachmentStorage,
+    fake_client: FakeSupabaseClient,
     operation: str,
     key: str,
 ):
@@ -322,8 +344,8 @@ def test_invalid_keys_are_rejected_before_sdk_calls(
 @pytest.mark.parametrize("requested_scope", ["public", "internal"])
 @pytest.mark.parametrize("operation", ["open_download", "delete_key", "exists"])
 def test_scope_mismatch_is_rejected_before_sdk_calls(
-    storage: R2AttachmentStorage,
-    fake_client: FakeR2Client,
+    storage: SupabaseAttachmentStorage,
+    fake_client: FakeSupabaseClient,
     operation: str,
     key_scope: str,
     requested_scope: str,
@@ -342,8 +364,8 @@ def test_scope_mismatch_is_rejected_before_sdk_calls(
 
 
 def test_commit_temp_rejects_invalid_key_and_cleans_temp(
-    storage: R2AttachmentStorage,
-    fake_client: FakeR2Client,
+    storage: SupabaseAttachmentStorage,
+    fake_client: FakeSupabaseClient,
 ):
     temp_path, _ = _stage_upload(storage, b"%PDF-1.4\nstaged\n")
     invalid_key = "public/aa/../bb/" + "a" * 32
@@ -356,8 +378,8 @@ def test_commit_temp_rejects_invalid_key_and_cleans_temp(
 
 
 def test_commit_temp_rejects_temp_path_outside_private_directory(
-    storage: R2AttachmentStorage,
-    fake_client: FakeR2Client,
+    storage: SupabaseAttachmentStorage,
+    fake_client: FakeSupabaseClient,
     tmp_path: Path,
 ):
     key = storage.new_key("public")
@@ -371,7 +393,7 @@ def test_commit_temp_rejects_temp_path_outside_private_directory(
     assert fake_client.put_calls == []
 
 
-def test_temp_path_is_in_private_system_temp_directory(storage: R2AttachmentStorage):
+def test_temp_path_is_in_private_system_temp_directory(storage: SupabaseAttachmentStorage):
     temp_path = storage.temp_path()
     other_path = storage.temp_path()
     temp_root = Path(tempfile.gettempdir()).resolve()
@@ -386,9 +408,9 @@ def test_temp_path_is_in_private_system_temp_directory(storage: R2AttachmentStor
 
 
 def test_temp_path_is_not_inside_project_application_data():
-    storage = R2AttachmentStorage(
+    storage = SupabaseAttachmentStorage(
         bucket_name=BUCKET,
-        client=FakeR2Client(),
+        client=FakeSupabaseClient(),
     )
     try:
         temp_dir = storage.temp_path().parent.resolve()
@@ -399,7 +421,7 @@ def test_temp_path_is_not_inside_project_application_data():
 
 
 def test_discard_temp_removes_only_owned_part_files(
-    storage: R2AttachmentStorage,
+    storage: SupabaseAttachmentStorage,
     tmp_path: Path,
 ):
     temp_path = storage.temp_path()
@@ -420,8 +442,8 @@ def test_discard_temp_removes_only_owned_part_files(
 
 
 def test_commit_temp_uploads_expected_bucket_key_and_content_length(
-    storage: R2AttachmentStorage,
-    fake_client: FakeR2Client,
+    storage: SupabaseAttachmentStorage,
+    fake_client: FakeSupabaseClient,
 ):
     payload = b"%PDF-1.4\nstaged upload\n"
     temp_path, key = _stage_upload(storage, payload)
@@ -445,22 +467,20 @@ def test_commit_temp_uploads_expected_bucket_key_and_content_length(
     "failure",
     [
         _client_error("AccessDenied", status=403, message=SENSITIVE_ERROR_TEXT),
-        EndpointConnectionError(
-            endpoint_url=f"https://{ACCOUNT_ID}.r2.cloudflarestorage.com?token=secret-token"
-        ),
+        EndpointConnectionError(endpoint_url=f"{ENDPOINT}?token=secret-token"),
         RuntimeError(SENSITIVE_ERROR_TEXT),
     ],
 )
 def test_commit_temp_translates_upload_failures_and_cleans_temp(
-    storage: R2AttachmentStorage,
-    fake_client: FakeR2Client,
+    storage: SupabaseAttachmentStorage,
+    fake_client: FakeSupabaseClient,
     caplog: pytest.LogCaptureFixture,
     failure: BaseException,
 ):
     temp_path, key = _stage_upload(storage, b"%PDF-1.4\nstaged\n")
     fake_client.failures["put_object"] = failure
 
-    with caplog.at_level(logging.WARNING, logger="app.services.r2_attachment_storage"):
+    with caplog.at_level(logging.WARNING, logger="app.services.supabase_attachment_storage"):
         with pytest.raises(AttachmentStorageError) as exc_info:
             storage.commit_temp(temp_path, key)
 
@@ -482,9 +502,9 @@ def test_commit_temp_translates_upload_failures_and_cleans_temp(
         assert sensitive not in caplog.text
 
 
-def test_store_upload_validates_then_uploads_to_r2_and_cleans_temp(
-    storage: R2AttachmentStorage,
-    fake_client: FakeR2Client,
+def test_store_upload_validates_then_uploads_to_supabase_and_cleans_temp(
+    storage: SupabaseAttachmentStorage,
+    fake_client: FakeSupabaseClient,
 ):
     payload = b"%PDF-1.4\nvalidated upload\n"
     upload = SimpleNamespace(filename="report.pdf", file=io.BytesIO(payload))
@@ -500,9 +520,9 @@ def test_store_upload_validates_then_uploads_to_r2_and_cleans_temp(
     assert list(storage.temp_dir.iterdir()) == []
 
 
-def test_store_upload_rejects_invalid_content_before_r2_upload(
-    storage: R2AttachmentStorage,
-    fake_client: FakeR2Client,
+def test_store_upload_rejects_invalid_content_before_supabase_upload(
+    storage: SupabaseAttachmentStorage,
+    fake_client: FakeSupabaseClient,
 ):
     upload = SimpleNamespace(filename="report.pdf", file=io.BytesIO(b"not a pdf"))
 
@@ -513,9 +533,9 @@ def test_store_upload_rejects_invalid_content_before_r2_upload(
     assert list(storage.temp_dir.iterdir()) == []
 
 
-def test_store_upload_cleans_temp_when_r2_upload_fails(
-    storage: R2AttachmentStorage,
-    fake_client: FakeR2Client,
+def test_store_upload_cleans_temp_when_supabase_upload_fails(
+    storage: SupabaseAttachmentStorage,
+    fake_client: FakeSupabaseClient,
 ):
     upload = SimpleNamespace(filename="report.pdf", file=io.BytesIO(b"%PDF-1.4\nbody\n"))
     fake_client.failures["put_object"] = _client_error("AccessDenied")
@@ -528,8 +548,8 @@ def test_store_upload_cleans_temp_when_r2_upload_fails(
 
 @pytest.mark.parametrize("scope", ["public", "internal"])
 def test_open_download_returns_readable_stream_length_and_reliable_close(
-    storage: R2AttachmentStorage,
-    fake_client: FakeR2Client,
+    storage: SupabaseAttachmentStorage,
+    fake_client: FakeSupabaseClient,
     scope: str,
 ):
     payload = b"%PDF-1.4\ndownloaded bytes\n"
@@ -554,8 +574,8 @@ def test_open_download_returns_readable_stream_length_and_reliable_close(
 
 
 def test_open_download_context_manager_closes_stream_on_error(
-    storage: R2AttachmentStorage,
-    fake_client: FakeR2Client,
+    storage: SupabaseAttachmentStorage,
+    fake_client: FakeSupabaseClient,
 ):
     key = storage.new_key("public")
     stream = TrackingStream(b"payload")
@@ -582,15 +602,15 @@ def test_open_download_context_manager_closes_stream_on_error(
     ],
 )
 def test_open_download_translates_failures_generically(
-    storage: R2AttachmentStorage,
-    fake_client: FakeR2Client,
+    storage: SupabaseAttachmentStorage,
+    fake_client: FakeSupabaseClient,
     caplog: pytest.LogCaptureFixture,
     failure: BaseException,
 ):
     key = storage.new_key("public")
     fake_client.failures["get_object"] = failure
 
-    with caplog.at_level(logging.WARNING, logger="app.services.r2_attachment_storage"):
+    with caplog.at_level(logging.WARNING, logger="app.services.supabase_attachment_storage"):
         with pytest.raises(
             AttachmentStorageError,
             match="Stored attachment is unavailable",
@@ -623,8 +643,8 @@ def test_open_download_translates_failures_generically(
     ],
 )
 def test_open_download_rejects_invalid_response_and_closes_stream_if_present(
-    storage: R2AttachmentStorage,
-    fake_client: FakeR2Client,
+    storage: SupabaseAttachmentStorage,
+    fake_client: FakeSupabaseClient,
     response: dict[str, Any],
 ):
     key = storage.new_key("public")
@@ -640,15 +660,15 @@ def test_open_download_rejects_invalid_response_and_closes_stream_if_present(
 
 
 def test_open_download_invalid_response_logs_close_failure_generically(
-    storage: R2AttachmentStorage,
-    fake_client: FakeR2Client,
+    storage: SupabaseAttachmentStorage,
+    fake_client: FakeSupabaseClient,
     caplog: pytest.LogCaptureFixture,
 ):
     key = storage.new_key("public")
     stream = CloseFailingStream()
     fake_client.get_response = {"Body": stream, "ContentLength": -1}
 
-    with caplog.at_level(logging.WARNING, logger="app.services.r2_attachment_storage"):
+    with caplog.at_level(logging.WARNING, logger="app.services.supabase_attachment_storage"):
         with pytest.raises(
             AttachmentStorageError,
             match="Stored attachment is unavailable",
@@ -663,8 +683,8 @@ def test_open_download_invalid_response_logs_close_failure_generically(
 
 
 def test_delete_key_is_idempotent(
-    storage: R2AttachmentStorage,
-    fake_client: FakeR2Client,
+    storage: SupabaseAttachmentStorage,
+    fake_client: FakeSupabaseClient,
 ):
     temp_path, key = _stage_upload(storage, b"%PDF-1.4\ndelete me\n")
     storage.commit_temp(temp_path, key)
@@ -679,8 +699,8 @@ def test_delete_key_is_idempotent(
 
 @pytest.mark.parametrize("code", ["404", "NoSuchKey", "NotFound"])
 def test_delete_key_treats_not_found_as_idempotent_success(
-    storage: R2AttachmentStorage,
-    fake_client: FakeR2Client,
+    storage: SupabaseAttachmentStorage,
+    fake_client: FakeSupabaseClient,
     code: str,
 ):
     key = storage.new_key("public")
@@ -695,8 +715,8 @@ def test_delete_key_treats_not_found_as_idempotent_success(
 
 
 def test_delete_key_translates_failures_generically(
-    storage: R2AttachmentStorage,
-    fake_client: FakeR2Client,
+    storage: SupabaseAttachmentStorage,
+    fake_client: FakeSupabaseClient,
     caplog: pytest.LogCaptureFixture,
 ):
     key = storage.new_key("public")
@@ -707,7 +727,7 @@ def test_delete_key_translates_failures_generically(
         operation="DeleteObject",
     )
 
-    with caplog.at_level(logging.WARNING, logger="app.services.r2_attachment_storage"):
+    with caplog.at_level(logging.WARNING, logger="app.services.supabase_attachment_storage"):
         with pytest.raises(AttachmentStorageError, match="Unable to delete attachment") as exc_info:
             storage.delete_key(key, scope="public")
 
@@ -721,8 +741,8 @@ def test_delete_key_translates_failures_generically(
 
 
 def test_exists_uses_head_object_and_returns_true(
-    storage: R2AttachmentStorage,
-    fake_client: FakeR2Client,
+    storage: SupabaseAttachmentStorage,
+    fake_client: FakeSupabaseClient,
 ):
     key = storage.new_key("public")
     fake_client.objects[(BUCKET, key)] = b"present"
@@ -734,8 +754,8 @@ def test_exists_uses_head_object_and_returns_true(
 
 @pytest.mark.parametrize("code", ["404", "NoSuchKey", "NotFound", None])
 def test_exists_treats_only_not_found_responses_as_false(
-    storage: R2AttachmentStorage,
-    fake_client: FakeR2Client,
+    storage: SupabaseAttachmentStorage,
+    fake_client: FakeSupabaseClient,
     code: str | None,
 ):
     key = storage.new_key("public")
@@ -760,8 +780,8 @@ def test_exists_treats_only_not_found_responses_as_false(
     ],
 )
 def test_exists_raises_generic_error_for_non_missing_responses(
-    storage: R2AttachmentStorage,
-    fake_client: FakeR2Client,
+    storage: SupabaseAttachmentStorage,
+    fake_client: FakeSupabaseClient,
     caplog: pytest.LogCaptureFixture,
     code: str,
     status: int,
@@ -775,7 +795,7 @@ def test_exists_raises_generic_error_for_non_missing_responses(
         operation="HeadObject",
     )
 
-    with caplog.at_level(logging.WARNING, logger="app.services.r2_attachment_storage"):
+    with caplog.at_level(logging.WARNING, logger="app.services.supabase_attachment_storage"):
         with pytest.raises(
             AttachmentStorageError,
             match="Unable to check attachment availability",
@@ -792,8 +812,8 @@ def test_exists_raises_generic_error_for_non_missing_responses(
 
 
 def test_exists_translates_network_failure_generically(
-    storage: R2AttachmentStorage,
-    fake_client: FakeR2Client,
+    storage: SupabaseAttachmentStorage,
+    fake_client: FakeSupabaseClient,
     caplog: pytest.LogCaptureFixture,
 ):
     key = storage.new_key("public")
@@ -801,7 +821,7 @@ def test_exists_translates_network_failure_generically(
         endpoint_url="https://attachments.example.test/secret-token"
     )
 
-    with caplog.at_level(logging.WARNING, logger="app.services.r2_attachment_storage"):
+    with caplog.at_level(logging.WARNING, logger="app.services.supabase_attachment_storage"):
         with pytest.raises(
             AttachmentStorageError,
             match="Unable to check attachment availability",

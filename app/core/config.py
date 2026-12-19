@@ -12,7 +12,7 @@ from sqlalchemy.exc import ArgumentError
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_DATABASE_URL = "sqlite:///./resolvex.db"
 Environment = Literal["development", "test", "staging", "production"]
-AttachmentStorageBackend = Literal["local", "r2"]
+AttachmentStorageBackend = Literal["local", "supabase"]
 JWTAlgorithm = Literal["HS256", "HS384", "HS512"]
 STRICT_ENVIRONMENTS = frozenset({"staging", "production"})
 PLACEHOLDER_SECRET_FRAGMENTS = ("change_me", "changeme", "secret", "password")
@@ -40,11 +40,11 @@ class Settings(BaseSettings):
     attachment_storage_backend: AttachmentStorageBackend = "local"
     attachment_storage_dir: str = "./storage/attachments"
     attachment_max_size_bytes: int = Field(default=10 * 1024 * 1024, gt=0, le=10 * 1024 * 1024)
-    r2_account_id: str | None = None
-    r2_bucket_name: str | None = None
-    r2_access_key_id: SecretStr | None = None
-    r2_secret_access_key: SecretStr | None = None
-    r2_endpoint_url: str | None = None
+    supabase_storage_bucket_name: str | None = None
+    supabase_storage_endpoint_url: str | None = None
+    supabase_storage_region: str | None = None
+    supabase_storage_access_key_id: SecretStr | None = None
+    supabase_storage_secret_access_key: SecretStr | None = None
     redis_url: SecretStr | None = None
     login_rate_limit_ip_attempts: int = Field(default=20, gt=0)
     login_rate_limit_ip_window_seconds: int = Field(default=900, gt=0)
@@ -100,29 +100,29 @@ class Settings(BaseSettings):
             raise ValueError("JWT issuer and audience must not be empty")
         return normalized
 
-    @field_validator("r2_account_id", "r2_bucket_name")
+    @field_validator("supabase_storage_bucket_name", "supabase_storage_region")
     @classmethod
-    def _normalize_r2_identifier(cls, value: str | None) -> str | None:
+    def _normalize_supabase_identifier(cls, value: str | None) -> str | None:
         if value is None:
             return None
         normalized = value.strip()
         if not normalized:
-            raise ValueError("R2 configuration values must not be empty")
+            raise ValueError("Supabase storage configuration values must not be empty")
         return normalized
 
-    @field_validator("r2_access_key_id", "r2_secret_access_key")
+    @field_validator("supabase_storage_access_key_id", "supabase_storage_secret_access_key")
     @classmethod
-    def _normalize_r2_credential(cls, value: SecretStr | None) -> SecretStr | None:
+    def _normalize_supabase_credential(cls, value: SecretStr | None) -> SecretStr | None:
         if value is None:
             return None
         normalized = value.get_secret_value().strip()
         if not normalized:
-            raise ValueError("R2 credentials must not be empty")
+            raise ValueError("Supabase storage credentials must not be empty")
         return SecretStr(normalized)
 
-    @field_validator("r2_endpoint_url")
+    @field_validator("supabase_storage_endpoint_url")
     @classmethod
-    def _validate_r2_endpoint_url(cls, value: str | None) -> str | None:
+    def _validate_supabase_endpoint_url(cls, value: str | None) -> str | None:
         if value is None:
             return None
         raw_url = value.strip()
@@ -131,38 +131,42 @@ class Settings(BaseSettings):
             _ = parsed.hostname
             _ = parsed.port
         except ValueError:
-            raise ValueError("R2_ENDPOINT_URL must be a valid HTTPS URL") from None
+            raise ValueError("SUPABASE_STORAGE_ENDPOINT_URL must be a valid HTTPS URL") from None
         if parsed.scheme != "https" or not parsed.hostname:
-            raise ValueError("R2_ENDPOINT_URL must use https:// with a host")
+            raise ValueError("SUPABASE_STORAGE_ENDPOINT_URL must use https:// with a host")
         if parsed.username is not None or parsed.password is not None:
-            raise ValueError("R2_ENDPOINT_URL must not include credentials")
-        if parsed.path not in {"", "/"}:
-            raise ValueError("R2_ENDPOINT_URL must not include a non-root path")
+            raise ValueError("SUPABASE_STORAGE_ENDPOINT_URL must not include credentials")
+        if parsed.path.rstrip("/") != "/storage/v1/s3":
+            raise ValueError(
+                "SUPABASE_STORAGE_ENDPOINT_URL must point at the S3 endpoint (/storage/v1/s3)"
+            )
         if parsed.query:
-            raise ValueError("R2_ENDPOINT_URL must not include a query string")
+            raise ValueError("SUPABASE_STORAGE_ENDPOINT_URL must not include a query string")
         if parsed.fragment:
-            raise ValueError("R2_ENDPOINT_URL must not include a fragment")
+            raise ValueError("SUPABASE_STORAGE_ENDPOINT_URL must not include a fragment")
         if not _is_valid_hostname(parsed.hostname):
-            raise ValueError("R2_ENDPOINT_URL must use a valid hostname")
-        return raw_url
+            raise ValueError("SUPABASE_STORAGE_ENDPOINT_URL must use a valid hostname")
+        return raw_url.rstrip("/")
 
     @model_validator(mode="after")
     def _validate_attachment_storage(self) -> Self:
-        if self.attachment_storage_backend != "r2":
+        if self.attachment_storage_backend != "supabase":
             return self
 
         missing: list[str] = []
-        if not self.r2_account_id:
-            missing.append("R2_ACCOUNT_ID")
-        if not self.r2_bucket_name:
-            missing.append("R2_BUCKET_NAME")
-        if self.r2_access_key_id is None:
-            missing.append("R2_ACCESS_KEY_ID")
-        if self.r2_secret_access_key is None:
-            missing.append("R2_SECRET_ACCESS_KEY")
+        if not self.supabase_storage_bucket_name:
+            missing.append("SUPABASE_STORAGE_BUCKET_NAME")
+        if not self.supabase_storage_endpoint_url:
+            missing.append("SUPABASE_STORAGE_ENDPOINT_URL")
+        if not self.supabase_storage_region:
+            missing.append("SUPABASE_STORAGE_REGION")
+        if self.supabase_storage_access_key_id is None:
+            missing.append("SUPABASE_STORAGE_ACCESS_KEY_ID")
+        if self.supabase_storage_secret_access_key is None:
+            missing.append("SUPABASE_STORAGE_SECRET_ACCESS_KEY")
         if missing:
             raise ValueError(
-                f"{', '.join(missing)} must be configured when ATTACHMENT_STORAGE_BACKEND=r2"
+                f"{', '.join(missing)} must be configured when ATTACHMENT_STORAGE_BACKEND=supabase"
             )
         return self
 

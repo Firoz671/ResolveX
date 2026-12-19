@@ -9,6 +9,7 @@ import uuid
 from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, cast
+from urllib.parse import urlsplit
 
 import boto3  # type: ignore[import-untyped]
 from botocore.config import Config  # type: ignore[import-untyped]
@@ -26,12 +27,13 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-R2_REGION = "auto"
-R2_CONNECT_TIMEOUT_SECONDS = 5
-R2_READ_TIMEOUT_SECONDS = 30
-R2_MAX_ATTEMPTS = 3
-R2_SIGNATURE_VERSION = "s3v4"
-_NOT_FOUND_ERROR_CODES = frozenset({"404", "NoSuchKey", "NotFound"})
+SUPABASE_CONNECT_TIMEOUT_SECONDS = 5
+SUPABASE_READ_TIMEOUT_SECONDS = 30
+SUPABASE_MAX_ATTEMPTS = 3
+SUPABASE_SIGNATURE_VERSION = "s3v4"
+_SUPABASE_ENDPOINT_PATH = "/storage/v1/s3"
+_HOSTNAME_LABEL = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
+_NOT_FOUND_ERROR_CODES = frozenset({"404", "NoSuchKey", "NotFound", "NoSuchObject"})
 
 
 class _S3Client(Protocol):
@@ -63,14 +65,38 @@ def _normalize_credential(value: SecretStr | str | None, name: str) -> str:
     return normalized
 
 
+def _is_valid_hostname(hostname: str) -> bool:
+    normalized = hostname[:-1] if hostname.endswith(".") else hostname
+    if not normalized or len(normalized) > 253:
+        return False
+    return all(_HOSTNAME_LABEL.fullmatch(label) for label in normalized.split("."))
+
+
 def _normalize_endpoint(value: str) -> str:
     normalized = value.strip()
     if not normalized:
-        raise ValueError("R2_ENDPOINT_URL must not be empty")
-    scheme, separator, remainder = normalized.partition("://")
-    if scheme.lower() != "https" or not separator or not remainder.split("/", 1)[0]:
-        raise ValueError("R2_ENDPOINT_URL must use https:// with a host")
-    return normalized
+        raise ValueError("SUPABASE_STORAGE_ENDPOINT_URL must not be empty")
+    try:
+        parsed = urlsplit(normalized)
+        _ = parsed.hostname
+        _ = parsed.port
+    except ValueError:
+        raise ValueError("SUPABASE_STORAGE_ENDPOINT_URL must be a valid HTTPS URL") from None
+    if parsed.scheme != "https" or not parsed.hostname:
+        raise ValueError("SUPABASE_STORAGE_ENDPOINT_URL must use https:// with a host")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("SUPABASE_STORAGE_ENDPOINT_URL must not include credentials")
+    if parsed.path.rstrip("/") != _SUPABASE_ENDPOINT_PATH:
+        raise ValueError(
+            "SUPABASE_STORAGE_ENDPOINT_URL must point at the S3 endpoint (/storage/v1/s3)"
+        )
+    if parsed.query:
+        raise ValueError("SUPABASE_STORAGE_ENDPOINT_URL must not include a query string")
+    if parsed.fragment:
+        raise ValueError("SUPABASE_STORAGE_ENDPOINT_URL must not include a fragment")
+    if not _is_valid_hostname(parsed.hostname):
+        raise ValueError("SUPABASE_STORAGE_ENDPOINT_URL must use a valid hostname")
+    return normalized.rstrip("/")
 
 
 def _is_not_found_error(exc: ClientError) -> bool:
@@ -112,7 +138,7 @@ def _log_operation_failure(operation: str, exc: BaseException) -> None:
     status = _safe_http_status(exc)
     if status is not None:
         details = f"{details} status={status}"
-    logger.warning("R2 attachment storage %s failed (%s)", operation, details)
+    logger.warning("Supabase attachment storage %s failed (%s)", operation, details)
 
 
 def _close_quietly(stream: Any) -> None:
@@ -123,13 +149,13 @@ def _close_quietly(stream: Any) -> None:
         close()
     except Exception as exc:
         logger.warning(
-            "R2 attachment storage could not close a response stream (%s)",
+            "Supabase attachment storage could not close a response stream (%s)",
             type(exc).__name__,
         )
 
 
-class R2AttachmentStorage:
-    """Private Cloudflare R2 object storage for attachment bytes.
+class SupabaseAttachmentStorage:
+    """Private Supabase Storage object storage for attachment bytes.
 
     Keys are server-generated and match the local backend format:
     ``public/xx/yy/<uuid>`` or ``internal/xx/yy/<uuid>``. Objects are written
@@ -144,26 +170,26 @@ class R2AttachmentStorage:
         self,
         settings: Settings | None = None,
         *,
-        account_id: str | None = None,
         bucket_name: str | None = None,
         access_key_id: SecretStr | str | None = None,
         secret_access_key: SecretStr | str | None = None,
         endpoint_url: str | None = None,
+        region: str | None = None,
         client: _S3Client | None = None,
     ) -> None:
         if settings is not None:
-            if account_id is None:
-                account_id = settings.r2_account_id
             if bucket_name is None:
-                bucket_name = settings.r2_bucket_name
+                bucket_name = settings.supabase_storage_bucket_name
             if access_key_id is None:
-                access_key_id = settings.r2_access_key_id
+                access_key_id = settings.supabase_storage_access_key_id
             if secret_access_key is None:
-                secret_access_key = settings.r2_secret_access_key
+                secret_access_key = settings.supabase_storage_secret_access_key
             if endpoint_url is None:
-                endpoint_url = settings.r2_endpoint_url
+                endpoint_url = settings.supabase_storage_endpoint_url
+            if region is None:
+                region = settings.supabase_storage_region
 
-        self.bucket_name = _normalize_required(bucket_name, "R2_BUCKET_NAME")
+        self.bucket_name = _normalize_required(bucket_name, "SUPABASE_STORAGE_BUCKET_NAME")
         self._temp_directory: tempfile.TemporaryDirectory[str] | None = None
         self._temp_dir: Path | None = None
         self._temp_lock = threading.Lock()
@@ -172,39 +198,47 @@ class R2AttachmentStorage:
         if client is not None:
             self._client = client
             self.endpoint_url = endpoint_url.strip() if endpoint_url else None
+            self.region = region.strip() if region else None
             return
 
-        normalized_access_key = _normalize_credential(access_key_id, "R2_ACCESS_KEY_ID")
-        normalized_secret_key = _normalize_credential(secret_access_key, "R2_SECRET_ACCESS_KEY")
-        if endpoint_url is not None:
-            normalized_endpoint = _normalize_endpoint(endpoint_url)
-        else:
-            normalized_account_id = _normalize_required(account_id, "R2_ACCOUNT_ID")
-            normalized_endpoint = f"https://{normalized_account_id}.r2.cloudflarestorage.com"
+        normalized_access_key = _normalize_credential(
+            access_key_id, "SUPABASE_STORAGE_ACCESS_KEY_ID"
+        )
+        normalized_secret_key = _normalize_credential(
+            secret_access_key, "SUPABASE_STORAGE_SECRET_ACCESS_KEY"
+        )
+        normalized_endpoint = _normalize_endpoint(
+            _normalize_required(endpoint_url, "SUPABASE_STORAGE_ENDPOINT_URL")
+        )
+        normalized_region = _normalize_required(region, "SUPABASE_STORAGE_REGION")
 
         config = Config(
-            connect_timeout=R2_CONNECT_TIMEOUT_SECONDS,
-            read_timeout=R2_READ_TIMEOUT_SECONDS,
-            retries={"max_attempts": R2_MAX_ATTEMPTS, "mode": "standard"},
-            signature_version=R2_SIGNATURE_VERSION,
+            connect_timeout=SUPABASE_CONNECT_TIMEOUT_SECONDS,
+            read_timeout=SUPABASE_READ_TIMEOUT_SECONDS,
+            retries={"max_attempts": SUPABASE_MAX_ATTEMPTS, "mode": "standard"},
+            signature_version=SUPABASE_SIGNATURE_VERSION,
+            s3={"addressing_style": "path"},
+            request_checksum_calculation="when_required",
+            response_checksum_validation="when_required",
         )
         self._client = cast(
             _S3Client,
             boto3.client(
                 "s3",
                 endpoint_url=normalized_endpoint,
-                region_name=R2_REGION,
+                region_name=normalized_region,
                 aws_access_key_id=normalized_access_key,
                 aws_secret_access_key=normalized_secret_key,
                 config=config,
             ),
         )
         self.endpoint_url = normalized_endpoint
+        self.region = normalized_region
 
     @classmethod
     def from_settings(
         cls, settings: Settings, *, client: _S3Client | None = None
-    ) -> R2AttachmentStorage:
+    ) -> SupabaseAttachmentStorage:
         return cls(settings, client=client)
 
     @property
@@ -239,7 +273,7 @@ class R2AttachmentStorage:
         with self._temp_lock:
             if self._temp_dir is None:
                 directory = tempfile.TemporaryDirectory(
-                    prefix="resolvex-r2-",
+                    prefix="resolvex-supabase-",
                     dir=tempfile.gettempdir(),
                 )
                 path = Path(directory.name)
@@ -282,7 +316,7 @@ class R2AttachmentStorage:
         try:
             path.unlink(missing_ok=True)
         except OSError:
-            logger.warning("R2 attachment storage could not remove a temporary upload file")
+            logger.warning("Supabase attachment storage could not remove a temporary upload file")
 
     def commit_temp(self, temp_path: Path, key: str) -> Path | None:
         resolved_path = self._validate_temp_path(temp_path)
@@ -359,7 +393,7 @@ class R2AttachmentStorage:
         except Exception:
             if body is not None:
                 _close_quietly(body)
-            logger.warning("R2 attachment storage get_object returned an invalid response")
+            logger.warning("Supabase attachment storage get_object returned an invalid response")
             raise AttachmentStorageError("Stored attachment is unavailable") from None
 
     def delete_key(self, key: str, scope: str | None = None) -> bool:

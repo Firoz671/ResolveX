@@ -11,7 +11,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 import app.api.deps as deps_module
-import app.services.r2_attachment_storage as r2_module
+import app.services.supabase_attachment_storage as supabase_module
 from app.api.deps import close_attachment_storage, get_attachment_storage
 from app.api.v1.endpoints.tickets import _attachment_download_response
 from app.core.config import Settings
@@ -34,16 +34,16 @@ from app.services.attachment_storage import (
     AttachmentStorage,
     AttachmentStorageError,
 )
-from app.services.r2_attachment_storage import R2AttachmentStorage
+from app.services.supabase_attachment_storage import SupabaseAttachmentStorage
 
 PASSWORD = "StrongPass123!"
 TEST_SECRET_KEY = "test-only-0123456789abcdef0123456789abcdef"
 
-R2_ACCOUNT_ID = "test-account-id"
-R2_BUCKET = "resolvex-test-attachments"
-R2_ACCESS_KEY = "test-access-key-id"
-R2_SECRET_KEY = "r2-test-credential-value"
-R2_ENDPOINT = f"https://{R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
+SUPABASE_BUCKET = "resolvex-test-attachments"
+SUPABASE_ACCESS_KEY = "test-access-key-id"
+SUPABASE_SECRET_KEY = "test-supabase-credential-value"
+SUPABASE_ENDPOINT = "https://test-project-ref.storage.supabase.co/storage/v1/s3"
+SUPABASE_REGION = "ap-northeast-1"
 SENSITIVE_SDK_MESSAGE = "sensitive-sdk-message access-secret-value"
 
 PDF_BYTES = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n"
@@ -95,7 +95,7 @@ def _client_error(
     )
 
 
-class FakeR2Client:
+class FakeSupabaseClient:
     def __init__(self) -> None:
         self.objects: dict[tuple[str, str], bytes] = {}
         self.failures: dict[str, BaseException] = {}
@@ -150,39 +150,44 @@ class FakeR2Client:
 
 
 @pytest.fixture(autouse=True)
-def reset_r2_storage_singleton():
+def reset_supabase_storage_singleton():
     close_attachment_storage()
     yield
     close_attachment_storage()
 
 
-def _r2_settings(*, bucket: str = R2_BUCKET) -> Settings:
+def _supabase_settings(
+    *,
+    bucket: str = SUPABASE_BUCKET,
+    endpoint: str = SUPABASE_ENDPOINT,
+    region: str = SUPABASE_REGION,
+) -> Settings:
     return Settings(
         _env_file=None,
         environment="test",
         secret_key=TEST_SECRET_KEY,
         database_url="sqlite://",
-        attachment_storage_backend="r2",
-        r2_account_id=R2_ACCOUNT_ID,
-        r2_bucket_name=bucket,
-        r2_access_key_id=R2_ACCESS_KEY,
-        r2_secret_access_key=R2_SECRET_KEY,
-        r2_endpoint_url=R2_ENDPOINT,
+        attachment_storage_backend="supabase",
+        supabase_storage_bucket_name=bucket,
+        supabase_storage_access_key_id=SUPABASE_ACCESS_KEY,
+        supabase_storage_secret_access_key=SUPABASE_SECRET_KEY,
+        supabase_storage_endpoint_url=endpoint,
+        supabase_storage_region=region,
     )
 
 
-def _configure_r2_backend(
+def _configure_supabase_backend(
     monkeypatch: pytest.MonkeyPatch,
-    fake_client: FakeR2Client,
+    fake_client: FakeSupabaseClient,
 ) -> list[dict[str, Any]]:
     created: list[dict[str, Any]] = []
 
-    def fake_boto3_client(service_name: str, **kwargs: Any) -> FakeR2Client:
+    def fake_boto3_client(service_name: str, **kwargs: Any) -> FakeSupabaseClient:
         created.append({"service_name": service_name, **kwargs})
         return fake_client
 
-    monkeypatch.setattr(r2_module.boto3, "client", fake_boto3_client)
-    monkeypatch.setattr(deps_module, "settings", _r2_settings())
+    monkeypatch.setattr(supabase_module.boto3, "client", fake_boto3_client)
+    monkeypatch.setattr(deps_module, "settings", _supabase_settings())
     app.dependency_overrides.pop(get_attachment_storage, None)
     return created
 
@@ -264,7 +269,7 @@ def _post_note(client, headers: dict[str, str], ticket_id: int) -> dict:
 
 
 @pytest.fixture()
-def r2_workspace(client, session_factory):
+def supabase_workspace(client, session_factory):
     admin = _create_user(session_factory, UserRole.ADMIN, "admin@example.com")
     agent = _create_user(session_factory, UserRole.AGENT, "agent@example.com")
     other_agent = _create_user(session_factory, UserRole.AGENT, "other-agent@example.com")
@@ -498,7 +503,7 @@ def _assert_download_headers(
     assert len(response.headers.get_list("x-content-type-options")) == 1
 
 
-def test_get_attachment_storage_selects_local_and_reuses_r2_instance(monkeypatch, tmp_path):
+def test_get_attachment_storage_selects_local_and_reuses_supabase_instance(monkeypatch, tmp_path):
     local_settings = Settings(
         _env_file=None,
         environment="test",
@@ -512,21 +517,23 @@ def test_get_attachment_storage_selects_local_and_reuses_r2_instance(monkeypatch
     local_storage = get_attachment_storage()
 
     assert isinstance(local_storage, AttachmentStorage)
-    assert not isinstance(local_storage, R2AttachmentStorage)
+    assert not isinstance(local_storage, SupabaseAttachmentStorage)
     assert local_storage.root == (tmp_path / "attachments").resolve()
 
-    fake_client = FakeR2Client()
-    created = _configure_r2_backend(monkeypatch, fake_client)
+    fake_client = FakeSupabaseClient()
+    created = _configure_supabase_backend(monkeypatch, fake_client)
 
     first = get_attachment_storage()
     second = get_attachment_storage()
 
-    assert isinstance(first, R2AttachmentStorage)
+    assert isinstance(first, SupabaseAttachmentStorage)
     assert second is first
-    assert first.bucket_name == R2_BUCKET
+    assert first.bucket_name == SUPABASE_BUCKET
+    assert first.region == SUPABASE_REGION
     assert len(created) == 1
     assert created[0]["service_name"] == "s3"
-    assert created[0]["endpoint_url"] == R2_ENDPOINT
+    assert created[0]["endpoint_url"] == SUPABASE_ENDPOINT
+    assert created[0]["region_name"] == SUPABASE_REGION
 
     close_attachment_storage()
     assert fake_client.close_calls == 1
@@ -540,32 +547,53 @@ def test_get_attachment_storage_selects_local_and_reuses_r2_instance(monkeypatch
     assert fake_client.close_calls == 2
 
 
-def test_get_attachment_storage_recreates_r2_instance_when_settings_change(monkeypatch):
-    fake_client = FakeR2Client()
-    created = _configure_r2_backend(monkeypatch, fake_client)
+def test_get_attachment_storage_recreates_supabase_instance_when_settings_change(monkeypatch):
+    fake_client = FakeSupabaseClient()
+    created = _configure_supabase_backend(monkeypatch, fake_client)
     first = get_attachment_storage()
 
-    monkeypatch.setattr(deps_module, "settings", _r2_settings(bucket="other-bucket"))
+    monkeypatch.setattr(deps_module, "settings", _supabase_settings(bucket="other-bucket"))
     second = get_attachment_storage()
 
     assert second is not first
-    assert isinstance(second, R2AttachmentStorage)
+    assert isinstance(second, SupabaseAttachmentStorage)
     assert second.bucket_name == "other-bucket"
     assert fake_client.close_calls == 1
     assert len(created) == 2
 
+    monkeypatch.setattr(deps_module, "settings", _supabase_settings(region="eu-central-1"))
+    third = get_attachment_storage()
 
-def test_get_attachment_storage_r2_initialization_failure_is_generic(
+    assert third is not second
+    assert third.region == "eu-central-1"
+    assert fake_client.close_calls == 2
+    assert len(created) == 3
+
+    alternate_endpoint = "https://other-project-ref.storage.supabase.co/storage/v1/s3"
+    monkeypatch.setattr(
+        deps_module,
+        "settings",
+        _supabase_settings(endpoint=alternate_endpoint),
+    )
+    fourth = get_attachment_storage()
+
+    assert fourth is not third
+    assert fourth.endpoint_url == alternate_endpoint
+    assert fake_client.close_calls == 3
+    assert len(created) == 4
+
+
+def test_get_attachment_storage_supabase_initialization_failure_is_generic(
     monkeypatch,
     caplog: pytest.LogCaptureFixture,
 ):
-    monkeypatch.setattr(deps_module, "settings", _r2_settings())
+    monkeypatch.setattr(deps_module, "settings", _supabase_settings())
 
     def fail_from_settings(cls, settings, *, client=None):
         raise RuntimeError(SENSITIVE_SDK_MESSAGE)
 
     monkeypatch.setattr(
-        deps_module.R2AttachmentStorage,
+        deps_module.SupabaseAttachmentStorage,
         "from_settings",
         classmethod(fail_from_settings),
     )
@@ -578,12 +606,12 @@ def test_get_attachment_storage_r2_initialization_failure_is_generic(
     assert exc_info.value.detail == "Attachment storage is unavailable"
     assert SENSITIVE_SDK_MESSAGE not in str(exc_info.value)
     assert SENSITIVE_SDK_MESSAGE not in caplog.text
-    assert R2_SECRET_KEY not in caplog.text
+    assert SUPABASE_SECRET_KEY not in caplog.text
 
 
-def test_r2_storage_close_closes_underlying_client_once():
-    fake_client = FakeR2Client()
-    storage = R2AttachmentStorage(bucket_name=R2_BUCKET, client=fake_client)
+def test_supabase_storage_close_closes_underlying_client_once():
+    fake_client = FakeSupabaseClient()
+    storage = SupabaseAttachmentStorage(bucket_name=SUPABASE_BUCKET, client=fake_client)
     temp_path = storage.temp_path()
     temp_path.write_bytes(PDF_BYTES)
 
@@ -595,13 +623,13 @@ def test_r2_storage_close_closes_underlying_client_once():
     assert not temp_path.parent.exists()
 
 
-def test_r2_public_attachment_lifecycle_headers_and_stream_cleanup(
-    r2_workspace,
+def test_supabase_public_attachment_lifecycle_headers_and_stream_cleanup(
+    supabase_workspace,
     monkeypatch,
 ):
-    workspace = r2_workspace
-    fake_client = FakeR2Client()
-    created = _configure_r2_backend(monkeypatch, fake_client)
+    workspace = supabase_workspace
+    fake_client = FakeSupabaseClient()
+    created = _configure_supabase_backend(monkeypatch, fake_client)
     ticket_id = workspace.ticket["id"]
 
     upload = _upload_public(
@@ -620,9 +648,9 @@ def test_r2_public_attachment_lifecycle_headers_and_stream_cleanup(
     assert data["content_type"] == "application/pdf"
     assert data["size_bytes"] == len(PDF_BYTES)
     assert "public/" not in upload.text
-    assert R2_BUCKET not in upload.text
-    assert R2_ACCESS_KEY not in upload.text
-    assert R2_SECRET_KEY not in upload.text
+    assert SUPABASE_BUCKET not in upload.text
+    assert SUPABASE_ACCESS_KEY not in upload.text
+    assert SUPABASE_SECRET_KEY not in upload.text
 
     stored = _stored_attachments(workspace.session_factory, workspace, "public")
     assert len(stored) == 1
@@ -631,10 +659,10 @@ def test_r2_public_attachment_lifecycle_headers_and_stream_cleanup(
     assert "storage_key" not in data
     assert "path" not in data
     assert storage_key not in upload.text
-    assert fake_client.objects[(R2_BUCKET, storage_key)] == PDF_BYTES
+    assert fake_client.objects[(SUPABASE_BUCKET, storage_key)] == PDF_BYTES
     assert len(fake_client.put_calls) == 1
     call = fake_client.put_calls[0]
-    assert call["Bucket"] == R2_BUCKET
+    assert call["Bucket"] == SUPABASE_BUCKET
     assert call["Key"] == storage_key
     assert call["ContentLength"] == len(PDF_BYTES)
     assert "ACL" not in call
@@ -670,9 +698,9 @@ def test_r2_public_attachment_lifecycle_headers_and_stream_cleanup(
     assert download.content == PDF_BYTES
     _assert_download_headers(download)
     assert storage_key not in str(download.headers)
-    assert R2_BUCKET not in str(download.headers)
+    assert SUPABASE_BUCKET not in str(download.headers)
     assert "public/" not in str(download.headers)
-    assert fake_client.get_calls == [{"Bucket": R2_BUCKET, "Key": storage_key}]
+    assert fake_client.get_calls == [{"Bucket": SUPABASE_BUCKET, "Key": storage_key}]
     stream = fake_client.streams[-1]
     assert stream.closed
     assert stream.close_calls == 1
@@ -688,8 +716,8 @@ def test_r2_public_attachment_lifecycle_headers_and_stream_cleanup(
     assert deleted.status_code == 204, deleted.text
     assert deleted.content == b""
     assert _stored_attachments(workspace.session_factory, workspace, "public") == []
-    assert (R2_BUCKET, storage_key) not in fake_client.objects
-    assert fake_client.delete_calls == [{"Bucket": R2_BUCKET, "Key": storage_key}]
+    assert (SUPABASE_BUCKET, storage_key) not in fake_client.objects
+    assert fake_client.delete_calls == [{"Bucket": SUPABASE_BUCKET, "Key": storage_key}]
     assert _activity_count(workspace.session_factory, ticket_id, "public_attachment_deleted") == 1
     assert (
         _notification_count(workspace.session_factory, upload_activity.id)
@@ -697,13 +725,13 @@ def test_r2_public_attachment_lifecycle_headers_and_stream_cleanup(
     )
 
 
-def test_r2_internal_attachment_lifecycle_headers_and_stream_cleanup(
-    r2_workspace,
+def test_supabase_internal_attachment_lifecycle_headers_and_stream_cleanup(
+    supabase_workspace,
     monkeypatch,
 ):
-    workspace = r2_workspace
-    fake_client = FakeR2Client()
-    created = _configure_r2_backend(monkeypatch, fake_client)
+    workspace = supabase_workspace
+    fake_client = FakeSupabaseClient()
+    created = _configure_supabase_backend(monkeypatch, fake_client)
     ticket_id = workspace.ticket["id"]
     note_id = workspace.note["id"]
 
@@ -726,14 +754,14 @@ def test_r2_internal_attachment_lifecycle_headers_and_stream_cleanup(
     assert "internal/" not in upload.text
     assert "storage_key" not in data
     assert "path" not in data
-    assert R2_BUCKET not in upload.text
+    assert SUPABASE_BUCKET not in upload.text
 
     stored = _stored_attachments(workspace.session_factory, workspace, "internal")
     assert len(stored) == 1
     storage_key = stored[0].storage_key
     assert storage_key.startswith("internal/")
     assert storage_key not in upload.text
-    assert fake_client.objects[(R2_BUCKET, storage_key)] == PDF_BYTES
+    assert fake_client.objects[(SUPABASE_BUCKET, storage_key)] == PDF_BYTES
     assert fake_client.put_bodies[0].closed
     assert (
         _activity_count(workspace.session_factory, ticket_id, "internal_attachment_uploaded") == 1
@@ -751,9 +779,9 @@ def test_r2_internal_attachment_lifecycle_headers_and_stream_cleanup(
     assert download.content == PDF_BYTES
     _assert_download_headers(download, filename="private.pdf")
     assert storage_key not in str(download.headers)
-    assert R2_BUCKET not in str(download.headers)
+    assert SUPABASE_BUCKET not in str(download.headers)
     assert "internal/" not in str(download.headers)
-    assert fake_client.get_calls == [{"Bucket": R2_BUCKET, "Key": storage_key}]
+    assert fake_client.get_calls == [{"Bucket": SUPABASE_BUCKET, "Key": storage_key}]
     stream = fake_client.streams[-1]
     assert stream.closed
     assert stream.close_calls == 1
@@ -770,15 +798,15 @@ def test_r2_internal_attachment_lifecycle_headers_and_stream_cleanup(
     assert deleted.status_code == 204, deleted.text
     assert deleted.content == b""
     assert _stored_attachments(workspace.session_factory, workspace, "internal") == []
-    assert (R2_BUCKET, storage_key) not in fake_client.objects
-    assert fake_client.delete_calls == [{"Bucket": R2_BUCKET, "Key": storage_key}]
+    assert (SUPABASE_BUCKET, storage_key) not in fake_client.objects
+    assert fake_client.delete_calls == [{"Bucket": SUPABASE_BUCKET, "Key": storage_key}]
     assert _activity_count(workspace.session_factory, ticket_id, "internal_attachment_deleted") == 1
 
 
-def test_r2_attachment_authorization_public_and_internal(r2_workspace, monkeypatch):
-    workspace = r2_workspace
-    fake_client = FakeR2Client()
-    _configure_r2_backend(monkeypatch, fake_client)
+def test_supabase_attachment_authorization_public_and_internal(supabase_workspace, monkeypatch):
+    workspace = supabase_workspace
+    fake_client = FakeSupabaseClient()
+    _configure_supabase_backend(monkeypatch, fake_client)
     ticket_id = workspace.ticket["id"]
     note_id = workspace.note["id"]
 
@@ -908,14 +936,14 @@ def test_r2_attachment_authorization_public_and_internal(r2_workspace, monkeypat
 
 
 @pytest.mark.parametrize("scope", ["public", "internal"])
-def test_r2_upload_failure_returns_generic_error_and_creates_no_metadata(
-    r2_workspace,
+def test_supabase_upload_failure_returns_generic_error_and_creates_no_metadata(
+    supabase_workspace,
     monkeypatch,
     scope: str,
 ):
-    workspace = r2_workspace
-    fake_client = FakeR2Client()
-    _configure_r2_backend(monkeypatch, fake_client)
+    workspace = supabase_workspace
+    fake_client = FakeSupabaseClient()
+    _configure_supabase_backend(monkeypatch, fake_client)
     fake_client.failures["put_object"] = _client_error(
         "AccessDenied",
         status=403,
@@ -935,30 +963,30 @@ def test_r2_upload_failure_returns_generic_error_and_creates_no_metadata(
     storage_key = fake_client.put_calls[0]["Key"]
     for sensitive in (
         SENSITIVE_SDK_MESSAGE,
-        R2_ACCESS_KEY,
-        R2_SECRET_KEY,
-        R2_BUCKET,
-        R2_ENDPOINT,
+        SUPABASE_ACCESS_KEY,
+        SUPABASE_SECRET_KEY,
+        SUPABASE_BUCKET,
+        SUPABASE_ENDPOINT,
         storage_key,
         f"{scope}/",
     ):
         assert sensitive not in response.text
         assert sensitive not in str(response.headers)
     storage = get_attachment_storage()
-    assert isinstance(storage, R2AttachmentStorage)
+    assert isinstance(storage, SupabaseAttachmentStorage)
     assert list(storage.temp_dir.iterdir()) == []
 
 
 @pytest.mark.parametrize("scope", ["public", "internal"])
-def test_r2_missing_or_failed_download_returns_generic_error_and_hides_sdk_details(
-    r2_workspace,
+def test_supabase_missing_or_failed_download_returns_generic_error_and_hides_sdk_details(
+    supabase_workspace,
     monkeypatch,
     caplog: pytest.LogCaptureFixture,
     scope: str,
 ):
-    workspace = r2_workspace
-    fake_client = FakeR2Client()
-    _configure_r2_backend(monkeypatch, fake_client)
+    workspace = supabase_workspace
+    fake_client = FakeSupabaseClient()
+    _configure_supabase_backend(monkeypatch, fake_client)
     upload_headers = workspace.customer_headers if scope == "public" else workspace.agent_headers
     upload = _upload_for_scope(workspace, scope, upload_headers)
     assert upload.status_code == 201, upload.text
@@ -966,7 +994,7 @@ def test_r2_missing_or_failed_download_returns_generic_error_and_hides_sdk_detai
     stored = _stored_attachments(workspace.session_factory, workspace, scope)
     assert len(stored) == 1
     storage_key = stored[0].storage_key
-    fake_client.objects.pop((R2_BUCKET, storage_key))
+    fake_client.objects.pop((SUPABASE_BUCKET, storage_key))
     caplog.clear()
 
     missing_response = _download_for_scope(
@@ -980,10 +1008,10 @@ def test_r2_missing_or_failed_download_returns_generic_error_and_hides_sdk_detai
     assert missing_response.json() == {"detail": "Attachment storage is unavailable"}
     for sensitive in (
         SENSITIVE_SDK_MESSAGE,
-        R2_ACCESS_KEY,
-        R2_SECRET_KEY,
-        R2_BUCKET,
-        R2_ENDPOINT,
+        SUPABASE_ACCESS_KEY,
+        SUPABASE_SECRET_KEY,
+        SUPABASE_BUCKET,
+        SUPABASE_ENDPOINT,
         storage_key,
         f"{scope}/",
     ):
@@ -1010,10 +1038,10 @@ def test_r2_missing_or_failed_download_returns_generic_error_and_hides_sdk_detai
     assert len(_stored_attachments(workspace.session_factory, workspace, scope)) == 1
     for sensitive in (
         SENSITIVE_SDK_MESSAGE,
-        R2_ACCESS_KEY,
-        R2_SECRET_KEY,
-        R2_BUCKET,
-        R2_ENDPOINT,
+        SUPABASE_ACCESS_KEY,
+        SUPABASE_SECRET_KEY,
+        SUPABASE_BUCKET,
+        SUPABASE_ENDPOINT,
         storage_key,
     ):
         assert sensitive not in failed_response.text
@@ -1023,14 +1051,14 @@ def test_r2_missing_or_failed_download_returns_generic_error_and_hides_sdk_detai
 
 
 @pytest.mark.parametrize("scope", ["public", "internal"])
-def test_r2_upload_commit_failure_rolls_back_and_removes_stored_object(
-    r2_workspace,
+def test_supabase_upload_commit_failure_rolls_back_and_removes_stored_object(
+    supabase_workspace,
     monkeypatch,
     scope: str,
 ):
-    workspace = r2_workspace
-    fake_client = FakeR2Client()
-    _configure_r2_backend(monkeypatch, fake_client)
+    workspace = supabase_workspace
+    fake_client = FakeSupabaseClient()
+    _configure_supabase_backend(monkeypatch, fake_client)
     storage = get_attachment_storage()
     ticket_before = None
     db = workspace.session_factory()
@@ -1084,7 +1112,7 @@ def test_r2_upload_commit_failure_rolls_back_and_removes_stored_object(
     assert len(fake_client.put_calls) == 1
     assert fake_client.put_bodies[0].closed
     assert fake_client.delete_calls == [
-        {"Bucket": R2_BUCKET, "Key": fake_client.put_calls[0]["Key"]}
+        {"Bucket": SUPABASE_BUCKET, "Key": fake_client.put_calls[0]["Key"]}
     ]
     if scope == "public":
         with workspace.session_factory() as check_db:
@@ -1092,14 +1120,14 @@ def test_r2_upload_commit_failure_rolls_back_and_removes_stored_object(
             assert ticket_after.updated_at == ticket_before
 
 
-def test_r2_commit_failure_cleanup_failure_keeps_original_error(
-    r2_workspace,
+def test_supabase_commit_failure_cleanup_failure_keeps_original_error(
+    supabase_workspace,
     monkeypatch,
     caplog: pytest.LogCaptureFixture,
 ):
-    workspace = r2_workspace
-    fake_client = FakeR2Client()
-    _configure_r2_backend(monkeypatch, fake_client)
+    workspace = supabase_workspace
+    fake_client = FakeSupabaseClient()
+    _configure_supabase_backend(monkeypatch, fake_client)
     storage = get_attachment_storage()
     fake_client.failures["delete_object"] = _client_error(
         "AccessDenied",
@@ -1130,29 +1158,29 @@ def test_r2_commit_failure_cleanup_failure_keeps_original_error(
 
     storage_key = fake_client.put_calls[0]["Key"]
     assert _stored_attachments(workspace.session_factory, workspace, "public") == []
-    assert fake_client.objects[(R2_BUCKET, storage_key)] == PDF_BYTES
+    assert fake_client.objects[(SUPABASE_BUCKET, storage_key)] == PDF_BYTES
     assert len(fake_client.delete_calls) == 1
     for sensitive in (
         SENSITIVE_SDK_MESSAGE,
-        R2_ACCESS_KEY,
-        R2_SECRET_KEY,
-        R2_BUCKET,
-        R2_ENDPOINT,
+        SUPABASE_ACCESS_KEY,
+        SUPABASE_SECRET_KEY,
+        SUPABASE_BUCKET,
+        SUPABASE_ENDPOINT,
         storage_key,
     ):
         assert sensitive not in caplog.text
 
 
 @pytest.mark.parametrize("scope", ["public", "internal"])
-def test_r2_post_commit_delete_failure_returns_204_and_metadata_stays_deleted(
-    r2_workspace,
+def test_supabase_post_commit_delete_failure_returns_204_and_metadata_stays_deleted(
+    supabase_workspace,
     monkeypatch,
     caplog: pytest.LogCaptureFixture,
     scope: str,
 ):
-    workspace = r2_workspace
-    fake_client = FakeR2Client()
-    _configure_r2_backend(monkeypatch, fake_client)
+    workspace = supabase_workspace
+    fake_client = FakeSupabaseClient()
+    _configure_supabase_backend(monkeypatch, fake_client)
     headers = workspace.customer_headers if scope == "public" else workspace.agent_headers
     upload = _upload_for_scope(workspace, scope, headers)
     assert upload.status_code == 201, upload.text
@@ -1172,8 +1200,8 @@ def test_r2_post_commit_delete_failure_returns_204_and_metadata_stays_deleted(
     assert deleted.status_code == 204, deleted.text
     assert deleted.content == b""
     assert _stored_attachments(workspace.session_factory, workspace, scope) == []
-    assert fake_client.objects[(R2_BUCKET, storage_key)] == PDF_BYTES
-    assert fake_client.delete_calls == [{"Bucket": R2_BUCKET, "Key": storage_key}]
+    assert fake_client.objects[(SUPABASE_BUCKET, storage_key)] == PDF_BYTES
+    assert fake_client.delete_calls == [{"Bucket": SUPABASE_BUCKET, "Key": storage_key}]
     assert (
         _activity_count(
             workspace.session_factory,
@@ -1184,10 +1212,10 @@ def test_r2_post_commit_delete_failure_returns_204_and_metadata_stays_deleted(
     )
     for sensitive in (
         SENSITIVE_SDK_MESSAGE,
-        R2_ACCESS_KEY,
-        R2_SECRET_KEY,
-        R2_BUCKET,
-        R2_ENDPOINT,
+        SUPABASE_ACCESS_KEY,
+        SUPABASE_SECRET_KEY,
+        SUPABASE_BUCKET,
+        SUPABASE_ENDPOINT,
         storage_key,
     ):
         assert sensitive not in deleted.text
@@ -1239,7 +1267,8 @@ def test_streaming_download_sanitizes_midstream_failure_and_closes(
 ):
     storage_key = f"public/aa/bb/{'a' * 32}"
     sensitive_error = (
-        f"sensitive-midstream-error bucket={R2_BUCKET} key={storage_key} secret={R2_SECRET_KEY}"
+        f"sensitive-midstream-error bucket={SUPABASE_BUCKET} "
+        f"key={storage_key} secret={SUPABASE_SECRET_KEY}"
     )
 
     class FailingStream:
@@ -1293,7 +1322,7 @@ def test_streaming_download_sanitizes_midstream_failure_and_closes(
     assert [message["type"] for message in messages] == ["http.response.start"]
     assert messages[0]["status"] == 200
     assert "RuntimeError" in caplog.text
-    for sensitive in (sensitive_error, R2_BUCKET, R2_SECRET_KEY, storage_key):
+    for sensitive in (sensitive_error, SUPABASE_BUCKET, SUPABASE_SECRET_KEY, storage_key):
         assert sensitive not in str(exc_info.value)
         assert sensitive not in repr(exc_info.value)
         assert sensitive not in caplog.text

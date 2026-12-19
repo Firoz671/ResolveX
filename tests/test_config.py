@@ -8,11 +8,11 @@ from app.core.config import DEFAULT_DATABASE_URL, PROJECT_ROOT, Settings
 TEST_SECRET = "test-only-0123456789abcdef0123456789abcdef"
 POSTGRES_URL = "postgresql+psycopg://resolvex:placeholder@localhost:5432/resolvex"
 REDIS_URL = "redis://localhost:6379/0"
-R2_ACCOUNT_ID = "test-account-id"
-R2_BUCKET_NAME = "resolvex-test-attachments"
-R2_ACCESS_KEY_ID = "test-access-key-id"
-R2_SECRET_ACCESS_KEY = "test-secret-access-key-value"
-R2_ENDPOINT_URL = "https://test-account-id.r2.cloudflarestorage.com"
+SUPABASE_BUCKET_NAME = "resolvex-test-attachments"
+SUPABASE_ACCESS_KEY_ID = "test-access-key-id"
+SUPABASE_SECRET_ACCESS_KEY = "test-secret-access-key-value"
+SUPABASE_ENDPOINT_URL = "https://test-project-ref.storage.supabase.co/storage/v1/s3"
+SUPABASE_REGION = "ap-northeast-1"
 
 
 def build_settings(**overrides: object) -> Settings:
@@ -25,13 +25,14 @@ def build_settings(**overrides: object) -> Settings:
     return Settings(_env_file=None, **values)
 
 
-def build_r2_settings(**overrides: object) -> Settings:
+def build_supabase_settings(**overrides: object) -> Settings:
     values: dict[str, object] = {
-        "attachment_storage_backend": "r2",
-        "r2_account_id": R2_ACCOUNT_ID,
-        "r2_bucket_name": R2_BUCKET_NAME,
-        "r2_access_key_id": R2_ACCESS_KEY_ID,
-        "r2_secret_access_key": R2_SECRET_ACCESS_KEY,
+        "attachment_storage_backend": "supabase",
+        "supabase_storage_bucket_name": SUPABASE_BUCKET_NAME,
+        "supabase_storage_endpoint_url": SUPABASE_ENDPOINT_URL,
+        "supabase_storage_region": SUPABASE_REGION,
+        "supabase_storage_access_key_id": SUPABASE_ACCESS_KEY_ID,
+        "supabase_storage_secret_access_key": SUPABASE_SECRET_ACCESS_KEY,
     }
     values.update(overrides)
     return build_settings(**values)
@@ -361,120 +362,117 @@ def test_empty_jwt_issuer_or_audience_is_rejected(field: str, value: str):
         build_settings(**{field: value})
 
 
-def test_attachment_storage_defaults_to_local_without_r2_settings():
+def test_attachment_storage_defaults_to_local_without_supabase_settings():
     settings = build_settings()
 
     assert settings.attachment_storage_backend == "local"
-    assert settings.r2_account_id is None
-    assert settings.r2_bucket_name is None
-    assert settings.r2_access_key_id is None
-    assert settings.r2_secret_access_key is None
-    assert settings.r2_endpoint_url is None
+    assert settings.supabase_storage_bucket_name is None
+    assert settings.supabase_storage_endpoint_url is None
+    assert settings.supabase_storage_region is None
+    assert settings.supabase_storage_access_key_id is None
+    assert settings.supabase_storage_secret_access_key is None
 
 
-def test_local_attachment_storage_does_not_require_r2_settings():
+def test_local_attachment_storage_does_not_require_supabase_settings():
     settings = build_settings(attachment_storage_backend="local")
 
     assert settings.attachment_storage_backend == "local"
-    assert settings.r2_endpoint_url is None
+    assert settings.supabase_storage_endpoint_url is None
 
 
-def test_valid_r2_configuration_is_accepted():
+def test_valid_supabase_configuration_is_accepted():
     settings = build_settings(
-        attachment_storage_backend="r2",
-        r2_account_id=R2_ACCOUNT_ID,
-        r2_bucket_name=R2_BUCKET_NAME,
-        r2_access_key_id=R2_ACCESS_KEY_ID,
-        r2_secret_access_key=R2_SECRET_ACCESS_KEY,
+        attachment_storage_backend="supabase",
+        supabase_storage_bucket_name=SUPABASE_BUCKET_NAME,
+        supabase_storage_endpoint_url=SUPABASE_ENDPOINT_URL,
+        supabase_storage_region=SUPABASE_REGION,
+        supabase_storage_access_key_id=SUPABASE_ACCESS_KEY_ID,
+        supabase_storage_secret_access_key=SUPABASE_SECRET_ACCESS_KEY,
     )
 
-    assert settings.attachment_storage_backend == "r2"
-    assert settings.r2_account_id == R2_ACCOUNT_ID
-    assert settings.r2_bucket_name == R2_BUCKET_NAME
-    assert settings.r2_endpoint_url is None
-    assert settings.r2_access_key_id is not None
-    assert settings.r2_access_key_id.get_secret_value() == R2_ACCESS_KEY_ID
-    assert settings.r2_secret_access_key is not None
-    assert settings.r2_secret_access_key.get_secret_value() == R2_SECRET_ACCESS_KEY
-
-
-def test_custom_https_r2_endpoint_is_accepted():
-    settings = build_settings(
-        attachment_storage_backend="r2",
-        r2_account_id=R2_ACCOUNT_ID,
-        r2_bucket_name=R2_BUCKET_NAME,
-        r2_access_key_id=R2_ACCESS_KEY_ID,
-        r2_secret_access_key=R2_SECRET_ACCESS_KEY,
-        r2_endpoint_url=f"  {R2_ENDPOINT_URL}  ",
+    assert settings.attachment_storage_backend == "supabase"
+    assert settings.supabase_storage_bucket_name == SUPABASE_BUCKET_NAME
+    assert settings.supabase_storage_endpoint_url == SUPABASE_ENDPOINT_URL
+    assert settings.supabase_storage_region == SUPABASE_REGION
+    assert settings.supabase_storage_access_key_id is not None
+    assert settings.supabase_storage_access_key_id.get_secret_value() == SUPABASE_ACCESS_KEY_ID
+    assert settings.supabase_storage_secret_access_key is not None
+    assert (
+        settings.supabase_storage_secret_access_key.get_secret_value() == SUPABASE_SECRET_ACCESS_KEY
     )
 
-    assert settings.r2_endpoint_url == R2_ENDPOINT_URL
+
+def test_supabase_endpoint_and_identifiers_are_trimmed():
+    settings = build_supabase_settings(
+        supabase_storage_bucket_name=f"  {SUPABASE_BUCKET_NAME}  ",
+        supabase_storage_endpoint_url=f"  {SUPABASE_ENDPOINT_URL}  ",
+        supabase_storage_region=f"  {SUPABASE_REGION}  ",
+    )
+
+    assert settings.supabase_storage_bucket_name == SUPABASE_BUCKET_NAME
+    assert settings.supabase_storage_endpoint_url == SUPABASE_ENDPOINT_URL
+    assert settings.supabase_storage_region == SUPABASE_REGION
 
 
 @pytest.mark.parametrize(
     ("field", "env_name"),
     [
-        ("r2_account_id", "R2_ACCOUNT_ID"),
-        ("r2_bucket_name", "R2_BUCKET_NAME"),
-        ("r2_access_key_id", "R2_ACCESS_KEY_ID"),
-        ("r2_secret_access_key", "R2_SECRET_ACCESS_KEY"),
+        ("supabase_storage_bucket_name", "SUPABASE_STORAGE_BUCKET_NAME"),
+        ("supabase_storage_endpoint_url", "SUPABASE_STORAGE_ENDPOINT_URL"),
+        ("supabase_storage_region", "SUPABASE_STORAGE_REGION"),
+        ("supabase_storage_access_key_id", "SUPABASE_STORAGE_ACCESS_KEY_ID"),
+        ("supabase_storage_secret_access_key", "SUPABASE_STORAGE_SECRET_ACCESS_KEY"),
     ],
 )
-def test_r2_backend_requires_complete_configuration(field: str, env_name: str):
-    r2_values: dict[str, object] = {
-        "attachment_storage_backend": "r2",
-        "r2_account_id": R2_ACCOUNT_ID,
-        "r2_bucket_name": R2_BUCKET_NAME,
-        "r2_access_key_id": R2_ACCESS_KEY_ID,
-        "r2_secret_access_key": R2_SECRET_ACCESS_KEY,
+def test_supabase_backend_requires_complete_configuration(field: str, env_name: str):
+    supabase_values: dict[str, object] = {
+        "attachment_storage_backend": "supabase",
+        "supabase_storage_bucket_name": SUPABASE_BUCKET_NAME,
+        "supabase_storage_endpoint_url": SUPABASE_ENDPOINT_URL,
+        "supabase_storage_region": SUPABASE_REGION,
+        "supabase_storage_access_key_id": SUPABASE_ACCESS_KEY_ID,
+        "supabase_storage_secret_access_key": SUPABASE_SECRET_ACCESS_KEY,
     }
-    r2_values[field] = None
+    supabase_values[field] = None
 
     with pytest.raises(ValidationError, match=env_name):
-        build_settings(**r2_values)
+        build_settings(**supabase_values)
 
 
-@pytest.mark.parametrize("field", ["r2_access_key_id", "r2_secret_access_key"])
+@pytest.mark.parametrize(
+    "field",
+    [
+        "supabase_storage_bucket_name",
+        "supabase_storage_region",
+        "supabase_storage_access_key_id",
+        "supabase_storage_secret_access_key",
+    ],
+)
 @pytest.mark.parametrize("value", ["", "   "])
-def test_empty_r2_credentials_are_rejected(field: str, value: str):
-    r2_values: dict[str, object] = {
-        "attachment_storage_backend": "r2",
-        "r2_account_id": R2_ACCOUNT_ID,
-        "r2_bucket_name": R2_BUCKET_NAME,
-        "r2_access_key_id": R2_ACCESS_KEY_ID,
-        "r2_secret_access_key": R2_SECRET_ACCESS_KEY,
-    }
-    r2_values[field] = value
-
+def test_empty_supabase_values_are_rejected(field: str, value: str):
     with pytest.raises(ValidationError):
-        build_settings(**r2_values)
+        build_supabase_settings(**{field: value})
 
 
-def test_invalid_attachment_storage_backend_is_rejected():
+@pytest.mark.parametrize("backend", ["s3", "gcs"])
+def test_invalid_attachment_storage_backend_is_rejected(backend: str):
     with pytest.raises(ValidationError, match="attachment_storage_backend"):
-        build_settings(attachment_storage_backend="s3")
+        build_settings(attachment_storage_backend=backend)
 
 
 @pytest.mark.parametrize(
     "endpoint_url",
     [
-        "http://test-account-id.r2.cloudflarestorage.com",
-        "s3://test-account-id.r2.cloudflarestorage.com",
+        "http://test-project-ref.storage.supabase.co/storage/v1/s3",
+        "s3://test-project-ref.storage.supabase.co/storage/v1/s3",
         "https://",
-        "https://test-account-id.r2.cloudflarestorage.com:not-a-port",
+        "https://test-project-ref.storage.supabase.co:not-a-port/storage/v1/s3",
         "not-a-url",
     ],
 )
-def test_non_https_r2_endpoint_is_rejected(endpoint_url: str):
-    with pytest.raises(ValidationError, match="R2_ENDPOINT_URL"):
-        build_settings(
-            attachment_storage_backend="r2",
-            r2_account_id=R2_ACCOUNT_ID,
-            r2_bucket_name=R2_BUCKET_NAME,
-            r2_access_key_id=R2_ACCESS_KEY_ID,
-            r2_secret_access_key=R2_SECRET_ACCESS_KEY,
-            r2_endpoint_url=endpoint_url,
-        )
+def test_non_https_supabase_endpoint_is_rejected(endpoint_url: str):
+    with pytest.raises(ValidationError, match="SUPABASE_STORAGE_ENDPOINT_URL"):
+        build_supabase_settings(supabase_storage_endpoint_url=endpoint_url)
 
 
 @pytest.mark.parametrize(
@@ -486,32 +484,43 @@ def test_non_https_r2_endpoint_is_rejected(endpoint_url: str):
         "@",
     ],
 )
-def test_r2_endpoint_rejects_username_or_password(userinfo: str):
-    with pytest.raises(ValidationError, match="R2_ENDPOINT_URL"):
-        build_r2_settings(
-            r2_endpoint_url=f"https://{userinfo}test-account-id.r2.cloudflarestorage.com"
+def test_supabase_endpoint_rejects_username_or_password(userinfo: str):
+    with pytest.raises(ValidationError, match="SUPABASE_STORAGE_ENDPOINT_URL"):
+        build_supabase_settings(
+            supabase_storage_endpoint_url=(
+                f"https://{userinfo}test-project-ref.storage.supabase.co/storage/v1/s3"
+            )
         )
 
 
-@pytest.mark.parametrize("path", ["/attachments", "/nested/path", "//"])
-def test_r2_endpoint_rejects_non_root_path(path: str):
-    with pytest.raises(ValidationError, match="R2_ENDPOINT_URL"):
-        build_r2_settings(r2_endpoint_url=f"https://test-account-id.r2.cloudflarestorage.com{path}")
+@pytest.mark.parametrize(
+    "path",
+    ["", "/", "/attachments", "/nested/path", "/storage/v1", "/storage/v1/s3/extra"],
+)
+def test_supabase_endpoint_rejects_wrong_path(path: str):
+    with pytest.raises(ValidationError, match="SUPABASE_STORAGE_ENDPOINT_URL"):
+        build_supabase_settings(
+            supabase_storage_endpoint_url=f"https://test-project-ref.storage.supabase.co{path}"
+        )
 
 
 @pytest.mark.parametrize("query", ["?token=secret", "?bucket=resolvex"])
-def test_r2_endpoint_rejects_query_string(query: str):
-    with pytest.raises(ValidationError, match="R2_ENDPOINT_URL"):
-        build_r2_settings(
-            r2_endpoint_url=f"https://test-account-id.r2.cloudflarestorage.com{query}"
+def test_supabase_endpoint_rejects_query_string(query: str):
+    with pytest.raises(ValidationError, match="SUPABASE_STORAGE_ENDPOINT_URL"):
+        build_supabase_settings(
+            supabase_storage_endpoint_url=(
+                f"https://test-project-ref.storage.supabase.co/storage/v1/s3{query}"
+            )
         )
 
 
 @pytest.mark.parametrize("fragment", ["#section", "#access-token"])
-def test_r2_endpoint_rejects_fragment(fragment: str):
-    with pytest.raises(ValidationError, match="R2_ENDPOINT_URL"):
-        build_r2_settings(
-            r2_endpoint_url=f"https://test-account-id.r2.cloudflarestorage.com{fragment}"
+def test_supabase_endpoint_rejects_fragment(fragment: str):
+    with pytest.raises(ValidationError, match="SUPABASE_STORAGE_ENDPOINT_URL"):
+        build_supabase_settings(
+            supabase_storage_endpoint_url=(
+                f"https://test-project-ref.storage.supabase.co/storage/v1/s3{fragment}"
+            )
         )
 
 
@@ -525,65 +534,63 @@ def test_r2_endpoint_rejects_fragment(fragment: str):
         "example..com",
     ],
 )
-def test_r2_endpoint_rejects_invalid_hostname(hostname: str):
-    with pytest.raises(ValidationError, match="R2_ENDPOINT_URL"):
-        build_r2_settings(r2_endpoint_url=f"https://{hostname}")
+def test_supabase_endpoint_rejects_invalid_hostname(hostname: str):
+    with pytest.raises(ValidationError, match="SUPABASE_STORAGE_ENDPOINT_URL"):
+        build_supabase_settings(supabase_storage_endpoint_url=f"https://{hostname}/storage/v1/s3")
 
 
-@pytest.mark.parametrize("endpoint_url", [R2_ENDPOINT_URL, f"{R2_ENDPOINT_URL}/"])
-def test_valid_https_r2_endpoint_is_accepted(endpoint_url: str):
-    settings = build_r2_settings(r2_endpoint_url=endpoint_url)
+@pytest.mark.parametrize(
+    "endpoint_url",
+    [SUPABASE_ENDPOINT_URL, f"{SUPABASE_ENDPOINT_URL}/"],
+)
+def test_valid_https_supabase_endpoint_is_accepted(endpoint_url: str):
+    settings = build_supabase_settings(supabase_storage_endpoint_url=endpoint_url)
 
-    assert settings.r2_endpoint_url == endpoint_url
-
-
-def test_r2_configuration_is_masked_in_settings_representations():
-    settings = build_settings(
-        attachment_storage_backend="r2",
-        r2_account_id=R2_ACCOUNT_ID,
-        r2_bucket_name=R2_BUCKET_NAME,
-        r2_access_key_id=R2_ACCESS_KEY_ID,
-        r2_secret_access_key=R2_SECRET_ACCESS_KEY,
-    )
-
-    assert R2_ACCESS_KEY_ID not in repr(settings)
-    assert R2_SECRET_ACCESS_KEY not in repr(settings)
-    assert R2_ACCESS_KEY_ID not in str(settings.r2_access_key_id)
-    assert R2_SECRET_ACCESS_KEY not in str(settings.r2_secret_access_key)
-    assert R2_ACCESS_KEY_ID not in repr(settings.model_dump())
-    assert R2_SECRET_ACCESS_KEY not in repr(settings.model_dump())
-    assert R2_ACCESS_KEY_ID not in settings.model_dump_json()
-    assert R2_SECRET_ACCESS_KEY not in settings.model_dump_json()
+    assert settings.supabase_storage_endpoint_url == SUPABASE_ENDPOINT_URL
 
 
-def test_r2_validation_errors_do_not_expose_submitted_credentials():
+def test_supabase_configuration_is_masked_in_settings_representations():
+    settings = build_supabase_settings()
+
+    assert SUPABASE_ACCESS_KEY_ID not in repr(settings)
+    assert SUPABASE_SECRET_ACCESS_KEY not in repr(settings)
+    assert SUPABASE_ACCESS_KEY_ID not in str(settings.supabase_storage_access_key_id)
+    assert SUPABASE_SECRET_ACCESS_KEY not in str(settings.supabase_storage_secret_access_key)
+    assert SUPABASE_ACCESS_KEY_ID not in repr(settings.model_dump())
+    assert SUPABASE_SECRET_ACCESS_KEY not in repr(settings.model_dump())
+    assert SUPABASE_ACCESS_KEY_ID not in settings.model_dump_json()
+    assert SUPABASE_SECRET_ACCESS_KEY not in settings.model_dump_json()
+
+
+def test_supabase_validation_errors_do_not_expose_submitted_credentials():
     with pytest.raises(ValidationError) as exc_info:
-        build_settings(
-            attachment_storage_backend="r2",
-            r2_account_id=R2_ACCOUNT_ID,
-            r2_bucket_name=R2_BUCKET_NAME,
-            r2_access_key_id="submitted-access-key-id",
+        build_supabase_settings(
+            supabase_storage_access_key_id="submitted-access-key-id",
+            supabase_storage_secret_access_key=None,
         )
 
     assert "submitted-access-key-id" not in str(exc_info.value)
-    assert R2_SECRET_ACCESS_KEY not in str(exc_info.value)
+    assert SUPABASE_SECRET_ACCESS_KEY not in str(exc_info.value)
+    assert "SUPABASE_STORAGE_SECRET_ACCESS_KEY" in str(exc_info.value)
 
 
-def test_r2_configuration_is_loaded_from_environment(monkeypatch):
-    monkeypatch.setenv("ATTACHMENT_STORAGE_BACKEND", "r2")
-    monkeypatch.setenv("R2_ACCOUNT_ID", R2_ACCOUNT_ID)
-    monkeypatch.setenv("R2_BUCKET_NAME", R2_BUCKET_NAME)
-    monkeypatch.setenv("R2_ACCESS_KEY_ID", R2_ACCESS_KEY_ID)
-    monkeypatch.setenv("R2_SECRET_ACCESS_KEY", R2_SECRET_ACCESS_KEY)
-    monkeypatch.setenv("R2_ENDPOINT_URL", R2_ENDPOINT_URL)
+def test_supabase_configuration_is_loaded_from_environment(monkeypatch):
+    monkeypatch.setenv("ATTACHMENT_STORAGE_BACKEND", "supabase")
+    monkeypatch.setenv("SUPABASE_STORAGE_BUCKET_NAME", SUPABASE_BUCKET_NAME)
+    monkeypatch.setenv("SUPABASE_STORAGE_ENDPOINT_URL", SUPABASE_ENDPOINT_URL)
+    monkeypatch.setenv("SUPABASE_STORAGE_REGION", SUPABASE_REGION)
+    monkeypatch.setenv("SUPABASE_STORAGE_ACCESS_KEY_ID", SUPABASE_ACCESS_KEY_ID)
+    monkeypatch.setenv("SUPABASE_STORAGE_SECRET_ACCESS_KEY", SUPABASE_SECRET_ACCESS_KEY)
 
     settings = Settings(_env_file=None, environment="test", secret_key=TEST_SECRET)
 
-    assert settings.attachment_storage_backend == "r2"
-    assert settings.r2_account_id == R2_ACCOUNT_ID
-    assert settings.r2_bucket_name == R2_BUCKET_NAME
-    assert settings.r2_endpoint_url == R2_ENDPOINT_URL
-    assert settings.r2_access_key_id is not None
-    assert settings.r2_access_key_id.get_secret_value() == R2_ACCESS_KEY_ID
-    assert settings.r2_secret_access_key is not None
-    assert settings.r2_secret_access_key.get_secret_value() == R2_SECRET_ACCESS_KEY
+    assert settings.attachment_storage_backend == "supabase"
+    assert settings.supabase_storage_bucket_name == SUPABASE_BUCKET_NAME
+    assert settings.supabase_storage_endpoint_url == SUPABASE_ENDPOINT_URL
+    assert settings.supabase_storage_region == SUPABASE_REGION
+    assert settings.supabase_storage_access_key_id is not None
+    assert settings.supabase_storage_access_key_id.get_secret_value() == SUPABASE_ACCESS_KEY_ID
+    assert settings.supabase_storage_secret_access_key is not None
+    assert (
+        settings.supabase_storage_secret_access_key.get_secret_value() == SUPABASE_SECRET_ACCESS_KEY
+    )

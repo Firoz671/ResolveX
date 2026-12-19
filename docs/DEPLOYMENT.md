@@ -1,7 +1,7 @@
 # ResolveX production deployment
 
 This document covers the production image, Docker and Render deployment,
-Cloudflare R2 attachment storage, runtime configuration, health checks,
+Supabase Storage attachment storage, runtime configuration, health checks,
 migrations, backups, rollback and the operational limits of the application.
 The API requires **Python 3.14**; the production image is based on
 `python:3.14-slim` and installs only the hashed runtime lock in
@@ -11,8 +11,9 @@ Two attachment backends are supported:
 
 - `local` (default): private files under `ATTACHMENT_STORAGE_DIR`, normally a
   Docker volume. Suitable for a single Docker host with a durable volume.
-- `r2`: private Cloudflare R2 object storage. Required for Render because the
-  Render filesystem is ephemeral.
+- `supabase`: private Supabase Storage object storage accessed through its
+  S3-compatible API. Required for Render because the Render filesystem is
+  ephemeral.
 
 The guide targets a **$0/month** evaluation where possible. Free tiers are not
 permanent, unlimited or guaranteed, and some providers require a payment method
@@ -93,13 +94,13 @@ environments.
 | `JWT_AUDIENCE` | Consistent across every instance; default `resolvex-api` |
 | `ALGORITHM` | `HS256`, `HS384` or `HS512` |
 | `ACCESS_TOKEN_EXPIRE_MINUTES` | Positive integer; default `30` |
-| `ATTACHMENT_STORAGE_BACKEND` | `local` (default) or `r2` |
+| `ATTACHMENT_STORAGE_BACKEND` | `local` (default) or `supabase` |
 | `ATTACHMENT_STORAGE_DIR` | Private writable path for `local`; image default `/data/attachments` |
-| `R2_ACCOUNT_ID` | Required when `ATTACHMENT_STORAGE_BACKEND=r2` |
-| `R2_BUCKET_NAME` | Required when `ATTACHMENT_STORAGE_BACKEND=r2`; private bucket |
-| `R2_ACCESS_KEY_ID` | Required when `ATTACHMENT_STORAGE_BACKEND=r2`; bucket-scoped |
-| `R2_SECRET_ACCESS_KEY` | Required when `ATTACHMENT_STORAGE_BACKEND=r2`; keep secret |
-| `R2_ENDPOINT_URL` | Optional; must be an HTTPS S3 endpoint |
+| `SUPABASE_STORAGE_BUCKET_NAME` | Required when `ATTACHMENT_STORAGE_BACKEND=supabase`; private bucket |
+| `SUPABASE_STORAGE_ENDPOINT_URL` | Required when `ATTACHMENT_STORAGE_BACKEND=supabase`; HTTPS S3 endpoint ending in `/storage/v1/s3` |
+| `SUPABASE_STORAGE_REGION` | Required when `ATTACHMENT_STORAGE_BACKEND=supabase`; project region from the Supabase dashboard |
+| `SUPABASE_STORAGE_ACCESS_KEY_ID` | Required when `ATTACHMENT_STORAGE_BACKEND=supabase`; server-side S3 access key ID |
+| `SUPABASE_STORAGE_SECRET_ACCESS_KEY` | Required when `ATTACHMENT_STORAGE_BACKEND=supabase`; keep secret |
 | `ATTACHMENT_MAX_SIZE_BYTES` | Maximum 10 MiB (`10485760`) |
 | `MAX_REQUEST_BODY_SIZE_BYTES` | Total JSON/form body cap; default 1 MiB |
 | `LOGIN_RATE_LIMIT_IP_ATTEMPTS` | Positive integer; default `20` |
@@ -114,10 +115,11 @@ environments.
 | `FORWARDED_ALLOW_IPS` | Trusted proxy IPs/CIDRs; image default `127.0.0.1` |
 
 `APP_NAME` and `APP_VERSION` are optional display values. `SECRET_KEY`,
-`REDIS_URL`, `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY` are treated as
-secrets and are masked in settings output. `R2_ACCOUNT_ID` and
-`R2_BUCKET_NAME` are identifiers, not secrets, but should still not be exposed
-unnecessarily.
+`REDIS_URL`, `SUPABASE_STORAGE_ACCESS_KEY_ID` and
+`SUPABASE_STORAGE_SECRET_ACCESS_KEY` are treated as secrets and are masked in
+settings output. `SUPABASE_STORAGE_BUCKET_NAME`,
+`SUPABASE_STORAGE_ENDPOINT_URL` and `SUPABASE_STORAGE_REGION` are identifiers,
+not secrets, but should still not be exposed unnecessarily.
 
 Do not put secrets in the image, the repository or the Docker build context.
 Use a secret manager or an environment file kept outside the repository and
@@ -154,9 +156,12 @@ contact Redis. Provide at least:
 - `DATABASE_URL`
 - `REDIS_URL`
 
-`ATTACHMENT_STORAGE_DIR`, `ATTACHMENT_STORAGE_BACKEND` and the R2 settings are
-not used by migrations. Do not reuse a migration container's environment for
-anything other than the migration command.
+`ATTACHMENT_STORAGE_DIR`, `ATTACHMENT_STORAGE_BACKEND` and the Supabase Storage
+settings are not used by migrations. If the migration environment sets
+`ATTACHMENT_STORAGE_BACKEND=supabase`, the required Supabase values must still
+be present because settings validation runs at import time. Do not reuse a
+migration container's environment for anything other than the migration
+command.
 
 ## Attachment storage backends
 
@@ -200,207 +205,218 @@ directly from a web server or static mount.
 
 The local backend is **not durable on Render**. A Render service has an
 ephemeral filesystem; files disappear on every deploy, restart and free-tier
-spin-down while database rows remain. Use `ATTACHMENT_STORAGE_BACKEND=r2` on
-Render.
+spin-down while database rows remain. Use `ATTACHMENT_STORAGE_BACKEND=supabase`
+on Render.
 
-### R2 backend
+### Supabase backend
 
-The R2 backend stores the same key layout in a private bucket. Uploads are
-validated into a short-lived file in the container's temporary directory, then
-sent with `PutObject`; downloads are streamed through the authenticated API.
-The bucket is never used as a public file host, and the application does not
-generate public or presigned URLs.
+The Supabase backend stores the same key layout in a private Supabase Storage
+bucket. Uploads are validated into a short-lived private `.part` file in the
+container's temporary directory, then sent with `PutObject`; downloads are
+streamed through the authenticated API using `GetObject`. The bucket is never
+used as a public file host, and the application does not generate public,
+signed or presigned URLs or send object ACLs.
 
-When `ATTACHMENT_STORAGE_BACKEND=r2`, the application validates the four
-required R2 settings at startup but does **not** contact R2 until the first
-attachment operation. A wrong bucket, revoked token or network failure is
-therefore not detected by `/api/v1/ready`; use the staging smoke test in this
-guide before trusting a deployment.
+The client uses the Supabase S3-compatible endpoint with path-style addressing,
+the configured project region, Signature Version 4, bounded connect/read
+timeouts and retries, and boto3 `when_required` request-checksum and
+response-checksum settings. Supabase's S3 protocol does not implement every
+optional S3 feature, so the application relies only on `PutObject`,
+`GetObject`, `DeleteObject` and `HeadObject`.
 
-## Cloudflare R2 deployment
+When `ATTACHMENT_STORAGE_BACKEND=supabase`, the application validates all five
+required Supabase settings at startup but does **not** contact Supabase until
+the first attachment operation. A wrong bucket, invalid or revoked key, paused
+project or network failure is therefore not detected by `/api/v1/ready`; use
+the staging smoke test in this guide before trusting a deployment. A client
+initialization failure returns a generic HTTP 500 (`Attachment storage is
+unavailable`) without exposing credentials or SDK details.
 
-### Cost and account prerequisites
+## Supabase Storage deployment
 
-As of December 2026, Cloudflare documents an R2 free tier for **Standard**
-storage of 10 GB-month, 1 million Class A operations and 10 million Class B
-operations per month, with no egress charge. Verify the current R2 pricing page
-before deployment; quotas and rates can change.
+### Cost, quotas and plan prerequisites
 
-R2 is not enabled by simply creating a bucket. Cloudflare requires completing
-an R2 subscription/checkout flow before API tokens can be created, and a
-payment method may be required even when usage remains inside the free tier.
-Do not assume that a $0 usage bill means no billing relationship exists.
-Storage or operation overages can create charges if a payment method is
-attached, and the Infrequent Access storage class is **not** covered by the free
-tier. Do not enable paid storage classes or paid resources as part of this
-guide.
+As of December 2026, Supabase documents a Free plan that includes **1 GB** of
+file storage, **5 GB** of egress and **5 GB** of cached egress per month, a
+**50 MB** maximum upload size, and at most **two active projects**. Free
+projects are paused after **one week of inactivity**, and the Free plan does
+**not** include managed database backups or daily backups. Verify the current
+Supabase pricing, fair-use terms and project-pause behavior before deployment;
+quotas and limits can change.
 
-The 10 GB free allowance is shared by all objects in the account, including
-backup copies. A second copy of every attachment doubles storage usage. Plan
-backups within the allowance, or store them outside R2 under a separate
-provider's terms.
+The application's 10 MiB attachment limit is below Supabase's Free upload
+limit, but storage and egress remain bounded. Stored objects, backup copies
+and other project usage count toward the storage allowance, and downloads plus
+API traffic count toward egress and cached egress. Do not treat the Free
+allowance as unlimited, permanent or a backup/durability guarantee. If the
+allowance is exhausted or the project is paused, attachment operations fail
+with the application's generic error; this guide does not recommend enabling
+paid storage or upgrading plans.
 
 ### Create a private bucket
 
-1. In the Cloudflare dashboard, open **R2 object storage** and complete the
-   R2 subscription/checkout flow if prompted.
-2. Create a bucket, for example `resolvex-attachments-prod`.
-   Bucket names may contain only lowercase letters, numbers and hyphens, must
-   be 3-63 characters long, and must not begin or end with a hyphen.
-3. Use **Standard** storage. Do not select Infrequent Access for this
-   workload.
-4. Leave public access disabled. R2 buckets are private by default.
-5. If you require a specific data jurisdiction, create the bucket in that
-   jurisdiction and record the jurisdiction-specific endpoint described below.
-6. In the bucket's settings, confirm that there is no Public Development URL
-   (`r2.dev`) and no connected custom domain. The bucket's public access status
-   should show that public access is not allowed.
+1. Create or select the Supabase project that will host attachment storage.
+   Its region must match `SUPABASE_STORAGE_REGION`; for example
+   `ap-northeast-1` for Tokyo. ResolveX continues to use its own
+   `DATABASE_URL` rather than the Supabase project database.
+2. In the Supabase dashboard, open **Storage > Buckets** and create a private
+   bucket named `ticket-attachments` (or another private bucket you configure).
+3. Leave the bucket **Private**. Do not toggle public bucket access.
+4. Do not add storage policies or bucket policies that expose ResolveX objects
+   to anonymous or browser clients. All ResolveX access is server-side through
+   the S3 API and the authenticated application API.
+5. Do not configure public object URLs, signed URL distribution or browser
+   uploads for the bucket.
 
-Do not enable the `r2.dev` development URL, do not connect a custom domain and
-do not create a public bucket policy. R2's S3 API does not implement object
-ACLs, and the application never sets an ACL; do not attempt to add one.
+Supabase private buckets are the required configuration. A public bucket skips
+Storage access controls for downloads, which would bypass ResolveX ticket
+authorization and visibility checks. Do not enable public access just to test
+privacy.
 
-### Create bucket-scoped Object Read & Write credentials
+### Create server-side S3 access keys
 
-1. In **R2 > Account Details**, select **Manage** next to **API Tokens**.
-2. Create an **Account API token** where possible. An account-owned token is
-   tied to the Cloudflare account rather than to an individual person; a user
-   token becomes inactive if that user is removed. Use the least-privilege
-   choice available to your account.
-3. Set the permission to **Object Read & Write**.
-4. Scope the token to the single ResolveX bucket. Do not use an account-wide
-   **Admin Read & Write** token.
-5. Create the token and copy the **Access Key ID** and **Secret Access Key**
-   immediately. Cloudflare shows the secret only once.
-6. Store both values in a secret manager. Never commit them, paste them into a
-   ticket, or include them in build arguments, logs or screenshots.
-7. Record the Cloudflare **Account ID** from the dashboard. This is
-   `R2_ACCOUNT_ID`; it is not the same as the Access Key ID.
+1. In the Supabase dashboard for the project, open the Storage S3 settings or
+   S3 configuration page (the exact menu label varies by dashboard version).
+2. Copy the S3 **endpoint** and **region** shown there. The hosted S3 endpoint
+   uses the direct storage hostname:
+   `https://<project-ref>.storage.supabase.co/storage/v1/s3`.
+3. Create or copy the S3 **Access Key ID** and **Secret Access Key**. These are
+   generated server-side S3 credentials; Supabase may show the secret only once.
+4. Store both values in a secret manager or protected deployment settings.
+   Never commit them, paste them into a ticket, or include them in build
+   arguments, logs, screenshots or frontend code.
 
-The application uses `PutObject`, `GetObject`, `DeleteObject` and
-`HeadObject`. Migration and backup procedures also list objects, so the
-bucket-scoped **Object Read & Write** permission is the intended scope.
+Supabase S3 access keys provide full access to all S3 operations across all
+buckets in the project and bypass RLS policies. They are not bucket-scoped.
+Treat them as project-wide storage credentials: keep them server-side only,
+prefer a dedicated Supabase project for ResolveX where possible, and use a
+separate Supabase project, bucket and key pair for staging. Never point staging
+at the production bucket or reuse production keys.
 
-Use a separate bucket and a separate token for staging. Never point a staging
-deployment at the production bucket or reuse production credentials.
+The application uses `PutObject`, `GetObject`, `DeleteObject` and `HeadObject`.
+Migration and backup procedures also list objects.
 
 ### Configure the application
 
 Set the following variables in the deployment environment:
 
 ```dotenv
-ATTACHMENT_STORAGE_BACKEND=r2
-R2_ACCOUNT_ID=<cloudflare-account-id>
-R2_BUCKET_NAME=resolvex-attachments-prod
-R2_ACCESS_KEY_ID=<access-key-id>
-R2_SECRET_ACCESS_KEY=<secret-access-key>
-# Optional. Leave unset to derive the endpoint from R2_ACCOUNT_ID.
-# R2_ENDPOINT_URL=https://<cloudflare-account-id>.r2.cloudflarestorage.com
+ATTACHMENT_STORAGE_BACKEND=supabase
+SUPABASE_STORAGE_BUCKET_NAME=ticket-attachments
+SUPABASE_STORAGE_ENDPOINT_URL=https://<project-ref>.storage.supabase.co/storage/v1/s3
+SUPABASE_STORAGE_REGION=<project-region>
+SUPABASE_STORAGE_ACCESS_KEY_ID=<s3-access-key-id>
+SUPABASE_STORAGE_SECRET_ACCESS_KEY=<s3-secret-access-key>
 ```
 
-The default endpoint is:
-
-```text
-https://<R2_ACCOUNT_ID>.r2.cloudflarestorage.com
-```
-
-Jurisdiction-specific buckets must use their matching endpoint:
-
-| Jurisdiction | Endpoint |
-| --- | --- |
-| Default | `https://<ACCOUNT_ID>.r2.cloudflarestorage.com` |
-| European Union | `https://<ACCOUNT_ID>.eu.r2.cloudflarestorage.com` |
-| FedRAMP | `https://<ACCOUNT_ID>.fedramp.r2.cloudflarestorage.com` |
-| United States | `https://<ACCOUNT_ID>.us.r2.cloudflarestorage.com` |
-
-`R2_ACCOUNT_ID` remains required by settings validation even when
-`R2_ENDPOINT_URL` is set. `R2_ENDPOINT_URL` must:
+Use the exact endpoint and region from the project's Supabase S3 settings. The
+hosted endpoint must be the direct storage hostname
+(`https://<project-ref>.storage.supabase.co/storage/v1/s3`), not the general
+`https://<project-ref>.supabase.co` API hostname. All five values are required
+when `ATTACHMENT_STORAGE_BACKEND=supabase`. `SUPABASE_STORAGE_ENDPOINT_URL`
+must:
 
 - use `https://` (plain HTTP is rejected);
 - include a valid hostname;
 - not include a username, password, query string or fragment;
-- have no path other than `/` (do not append the bucket name);
-- point at the R2 S3 endpoint, not the Cloudflare REST API or a public bucket
-  URL.
+- point at `/storage/v1/s3`; a trailing slash is accepted and normalized away;
+- not include the bucket name or an arbitrary path.
 
-The application uses the S3 region `auto` and signature version `v4`; no region
-setting is required. `ATTACHMENT_STORAGE_DIR` is ignored when the backend is
-`r2`, so the image's `/data/attachments` path is not used for R2 objects and
-does not need a persistent disk.
+`SUPABASE_STORAGE_BUCKET_NAME` identifies the private bucket separately, and
+`SUPABASE_STORAGE_REGION` must be the project region shown in the dashboard.
+The application configures the S3 client for path-style addressing and uses
+`when_required` checksum settings for compatibility with Supabase's S3 API.
+No endpoint or region is derived implicitly.
 
-The R2 client is created lazily on the first attachment request and cached for
-the process lifetime. Changing credentials, bucket name or endpoint therefore
-requires a process restart or redeploy; editing the environment of an
-already-running process has no effect. Missing required settings fail startup,
-but invalid credentials or a missing bucket fail at the first upload or
-download with a generic HTTP 500 response.
+`ATTACHMENT_STORAGE_DIR` is ignored when the backend is `supabase`, so the
+image's `/data/attachments` path is not used for Supabase objects and does not
+need a persistent disk. Missing required Supabase settings fail startup with a
+message naming the missing variables, never their values.
+
+The Supabase client is created lazily on the first attachment request and
+cached for the process lifetime. Changing the bucket, region, endpoint or
+credentials therefore requires a process restart or redeploy; editing the
+environment of an already-running process has no effect. Invalid credentials,
+a missing bucket, a paused project or network failures fail at the first
+attachment operation with a generic HTTP 500 response.
 
 ### HTTPS and credential handling
 
-- All R2 API calls use HTTPS. The application rejects an `R2_ENDPOINT_URL` that
-  is not HTTPS and uses the normal system certificate trust store. Do not
-  disable TLS verification or route R2 traffic through a TLS-terminating proxy
-  that re-encrypts with an untrusted certificate.
-- Keep `R2_SECRET_ACCESS_KEY` and `R2_ACCESS_KEY_ID` in a secret manager or a
-  deployment platform's protected environment settings. Restrict who can view
-  or edit the deployment environment.
+- All Supabase Storage calls use HTTPS. The application rejects an endpoint
+  that is not HTTPS and uses the normal system certificate trust store. Do not
+  disable TLS verification or route storage traffic through a
+  TLS-terminating proxy with an untrusted certificate.
+- Keep `SUPABASE_STORAGE_SECRET_ACCESS_KEY` and
+  `SUPABASE_STORAGE_ACCESS_KEY_ID` in a secret manager or protected deployment
+  environment. Restrict who can view or edit the deployment environment.
 - On Render, environment variables are also injected as Docker build arguments.
   The supplied Dockerfile has no `ARG` or secret `ENV` instructions, so these
-  values are not copied into the image. Never add `ARG R2_SECRET_ACCESS_KEY` or
-  similar instructions to the Dockerfile.
+  values are not copied into the image. Never add secret `ARG` or `ENV`
+  instructions to the Dockerfile.
 - Do not log request headers, environment dumps or SDK exception messages. The
-  application masks `SecretStr` settings and maps R2 failures to generic
-  responses, but operator tooling must not defeat that.
-- Do not put R2 credentials in a URL, a query string, a Docker `--build-arg`,
-  a CI log or a repository secret that is exposed to pull requests.
+  application masks `SecretStr` settings and logs only the operation name,
+  exception type name and, when available, an HTTP status code for storage
+  failures; operator tooling must not defeat that masking.
+- Do not put Supabase credentials in a URL, a query string, a Docker
+  `--build-arg`, a CI log or a repository secret that is exposed to pull
+  requests.
 
 ### Private bucket expectations
 
 The bucket must remain private. Specifically:
 
-- Do not enable the public `r2.dev` development URL.
-- Do not connect a custom domain to the bucket.
-- Do not create or enable any public bucket policy.
-- Do not use object ACLs or `x-amz-acl`; R2's S3 API does not implement them,
-  and the application never sends them.
-- Do not generate or distribute presigned URLs. Downloads must go through the
-  authenticated ResolveX API, which enforces ticket visibility and returns
-  `Cache-Control: private, no-store`.
-- Do not expose bucket names, object keys or endpoint URLs in client
-  applications, logs, analytics or error messages.
-- Do not configure a public CORS policy for browser uploads. All R2 access is
-  server-side.
+- Do not make the bucket public.
+- Do not add public storage policies or RLS policies that grant anonymous
+  access to ResolveX objects.
+- Do not generate, sign or distribute public or presigned URLs for attachment
+  objects. Downloads must go through the authenticated ResolveX API, which
+  enforces ticket visibility and returns `Cache-Control: private, no-store`.
+- Do not expose Supabase Storage credentials, bucket names, object keys or
+  storage endpoint URLs in client applications, logs, analytics or error
+  messages.
+- Do not configure public CORS or browser uploads. All Supabase Storage access
+  is server-side.
+- Do not use object ACLs or `x-amz-acl`; Supabase's S3 API does not implement
+  them, and the application never sends them. Do not rely on SSE-C, SSE-KMS,
+  object lock, object tagging or `Content-MD5` options, which the application
+  does not use and Supabase's S3 compatibility matrix may not support.
+- Supabase S3 does not provide object-versioning semantics for these
+  operations. Deletes are permanent unless object versioning is enabled
+  separately through the client libraries, so do not rely on S3 versioning as
+  a backup mechanism.
 
-To verify privacy, use the Cloudflare dashboard: the bucket's Public
-Development URL must be disabled, no custom domain must be connected, and
-public access must be reported as not allowed. A request to the S3 endpoint
-without valid credentials should be rejected. Do not enable public access just
-to test it.
+To verify privacy, use the Supabase dashboard: the bucket must be **Private**,
+no public bucket policy or anonymous storage policy may expose it, and a
+request to the bucket or S3 endpoint without valid credentials should be
+rejected. Do not make the bucket public just to test it.
 
 ### Credential rotation
 
-Rotate R2 credentials without changing object keys or database rows:
+Rotate Supabase S3 credentials without changing object keys or database rows:
 
-1. Create a new bucket-scoped **Object Read & Write** token for the same
-   bucket. Keep the old token valid during the overlap.
-2. Update `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY` in the deployment
-   environment and trigger a redeploy or restart. A running worker will not
-   pick up the new values without a restart.
+1. In the Supabase dashboard, create a new S3 access key pair for the same
+   project and keep the old key valid during the overlap.
+2. Update `SUPABASE_STORAGE_ACCESS_KEY_ID` and
+   `SUPABASE_STORAGE_SECRET_ACCESS_KEY` in the deployment environment and
+   trigger a redeploy or restart. A running worker will not pick up the new
+   values without a restart.
 3. Verify an upload, a download and a delete through the API, and confirm the
    object appears and disappears in the bucket.
-4. Revoke the old token in Cloudflare.
-5. If a credential is exposed, revoke it immediately instead of waiting for
-   the overlap; expect brief attachment failures while instances restart.
+4. Revoke or delete the old S3 access key pair in Supabase.
+5. If a key is exposed, revoke it immediately instead of waiting for the
+   overlap; expect brief attachment failures while instances restart.
 
-Do not rotate by deleting the old token first. Do not treat a bucket-name or
-account change as a credential rotation; moving to a different bucket requires
-copying objects and is a data migration.
+Do not rotate by deleting the old key first. Do not treat a bucket-name or
+project change as a credential rotation; moving to a different bucket or
+project requires copying objects and is a data migration. Because a Supabase
+S3 key pair grants full access to all buckets in the project, rotate it if
+anyone with access to the deployment environment changes.
 
 ### Backup, consistency and recovery
 
-Attachment metadata lives in PostgreSQL while bytes live in R2. A backup is
-only useful if the database and objects come from the same point in time.
-Restoring only one side leaves dangling rows or orphaned objects.
+Attachment metadata lives in PostgreSQL while bytes live in Supabase Storage.
+A backup is only useful if the database and objects come from the same point
+in time. Restoring only one side leaves dangling rows or orphaned objects.
 
 The application writes the object before committing the database row. If the
 database commit fails, it makes a best-effort attempt to delete the object. If
@@ -426,8 +442,16 @@ database rows.
 4. Verify the copy and record the database dump timestamp, object-prefix
    timestamp and source bucket name.
 5. Encrypt backups and store them off the application host. Test restores
-   regularly. Free Render Postgres does not provide managed backups, so this
-   external dump is mandatory on the free plan.
+   regularly. Free Supabase projects have no managed backups, and Free Render
+   Postgres has no managed backups either, so these external dumps and object
+   copies are mandatory on the free plans.
+
+A second bucket in the same Supabase project is not an independent copy from a
+quota point of view: both copies count against the project's Free storage
+allowance, and copying/downloading objects can consume egress. If the Free
+allowance cannot hold both copies and the required churn, store the encrypted
+backup outside Supabase under a separate provider's terms instead; do not
+assume unlimited or guaranteed free storage.
 
 For example, dump the database with:
 
@@ -437,47 +461,52 @@ pg_dump --format=custom --no-owner \
   "$PG_DATABASE_URL"
 ```
 
-Configure a separate rclone remote and a separate bucket-scoped token for the
-backup bucket. Do not reuse the production token. For a bucket-scoped token,
-set `no_check_bucket = true` in the rclone remote configuration, because the
-token may not have `HeadBucket` permission:
+Configure separate rclone remotes for the source and backup buckets, using the
+matching Access Key ID, Secret Access Key, endpoint and region. Use a separate
+Supabase project and key pair for the backup bucket where possible. Do not
+reuse production keys for an unrelated provider. Set path-style addressing and
+ListObjects V2 to avoid Supabase listing-pagination errors:
 
 ```toml
-[r2prod]
+[supabaseprod]
 type = s3
-provider = Cloudflare
-access_key_id = <production-access-key-id>
-secret_access_key = <production-secret-access-key>
-endpoint = https://<ACCOUNT_ID>.r2.cloudflarestorage.com
-acl = private
+provider = Other
+env_auth = false
+access_key_id = <production-s3-access-key-id>
+secret_access_key = <production-s3-secret-access-key>
+endpoint = https://<project-ref>.storage.supabase.co/storage/v1/s3
+region = <project-region>
+force_path_style = true
 no_check_bucket = true
+list_version = 2
 
-[r2backup]
+[supabasebackup]
 type = s3
-provider = Cloudflare
-access_key_id = <backup-access-key-id>
-secret_access_key = <backup-secret-access-key>
-endpoint = https://<ACCOUNT_ID>.r2.cloudflarestorage.com
-acl = private
+provider = Other
+env_auth = false
+access_key_id = <backup-s3-access-key-id>
+secret_access_key = <backup-s3-secret-access-key>
+endpoint = https://<backup-project-ref>.storage.supabase.co/storage/v1/s3
+region = <backup-project-region>
+force_path_style = true
 no_check_bucket = true
+list_version = 2
 ```
 
 ```sh
-rclone copy "r2prod:resolvex-attachments-prod" \
-  "r2backup:resolvex-attachments-backup/$(date -u +%Y%m%dT%H%M%SZ)" \
+rclone copy "supabaseprod:resolvex-attachments-prod" \
+  "supabasebackup:resolvex-attachments-backup/$(date -u +%Y%m%dT%H%M%SZ)" \
   --checksum --immutable
-rclone check "r2prod:resolvex-attachments-prod" \
-  "r2backup:resolvex-attachments-backup/<timestamp>" \
+rclone check "supabaseprod:resolvex-attachments-prod" \
+  "supabasebackup:resolvex-attachments-backup/<timestamp>" \
   --checksum
 ```
 
-Cloudflare's rclone example includes `acl = private`. R2's S3 API does not
-implement ACL headers, so bucket privacy still depends on keeping the bucket
-private and restricting API tokens.
-
-If the backup bucket is in a different Cloudflare account or a different
-provider, use that provider's endpoint and credentials. Storage for the backup
-copy counts against that account's quota; verify the terms.
+Do not configure canned ACLs in rclone; Supabase's S3 API does not implement
+ACL headers. Bucket privacy depends on keeping the bucket Private and
+restricting S3 access keys. If the backup bucket is in another Supabase
+project or a different provider, use that provider's endpoint and credentials;
+verify its quota terms separately.
 
 #### Restore order
 
@@ -487,15 +516,16 @@ copy counts against that account's quota; verify the terms.
    a dated prefix, copy the **contents** of that prefix to the bucket root so
    the original keys are restored exactly.
 4. Verify object counts and checksums against the restored database.
-5. Start the application with the matching image version and R2 settings.
+5. Start the application with the matching image version and Supabase
+   settings.
 6. Check `/api/v1/ready`, inspect logs and download a sample public and
    internal attachment.
 
 For example, restore the object set with:
 
 ```sh
-rclone copy "r2backup:resolvex-attachments-backup/<timestamp>" \
-  "r2prod:resolvex-attachments-prod" --checksum
+rclone copy "supabasebackup:resolvex-attachments-backup/<timestamp>" \
+  "supabaseprod:resolvex-attachments-prod" --checksum
 ```
 
 Never start the application against a restored database whose objects have not
@@ -518,7 +548,8 @@ psql -At -F $'\t' "$PG_DATABASE_URL" -c "
 List the bucket keys and compare:
 
 ```sh
-rclone lsf -R --files-only r2prod:resolvex-attachments-prod \
+rclone lsf -R --files-only --s3-list-version 2 \
+  "supabaseprod:resolvex-attachments-prod" \
   | sort > /tmp/resolvex-bucket-keys.txt
 cut -f1 /tmp/resolvex-attachment-checksums.tsv \
   | sort > /tmp/resolvex-db-keys.txt
@@ -527,12 +558,12 @@ comm -13 /tmp/resolvex-db-keys.txt /tmp/resolvex-bucket-keys.txt  # orphan objec
 ```
 
 A full checksum check downloads each object and compares its SHA-256 digest
-with the database. R2's ETag is not the application's SHA-256 checksum, so do
-not compare the ETag to `checksum_sha256`:
+with the database. Supabase's ETag is not the application's SHA-256 checksum,
+so do not compare the ETag to `checksum_sha256`:
 
 ```sh
 while IFS=$'\t' read -r key expected; do
-  actual="$(rclone cat "r2prod:resolvex-attachments-prod/$key" | sha256sum | cut -d' ' -f1)"
+  actual="$(rclone cat "supabaseprod:resolvex-attachments-prod/$key" | sha256sum | cut -d' ' -f1)"
   if [ "$actual" != "$expected" ]; then
     echo "MISMATCH $key"
   fi
@@ -545,26 +576,28 @@ not referenced, have a backup and have recorded the list. Deleting a missing
 database row to "fix" a missing object destroys metadata and is not a recovery
 procedure.
 
-Do not enable R2 lifecycle rules that expire or transition the ResolveX prefix.
-The application does not create temporary objects in the bucket, and an
-unexpected lifecycle rule can delete live attachments. R2's S3 API does not
-provide bucket versioning or object lock, so external backups are the
-recovery mechanism.
+Do not configure Supabase bucket lifecycle rules or expiration policies that
+delete or transition the ResolveX prefixes. The application does not create
+temporary objects in the bucket, and an unexpected lifecycle rule can delete
+live attachments. Supabase S3 does not provide object-versioning semantics for
+these operations, so external backups are the recovery mechanism.
 
-### Migrating local attachments to R2
+### Migrating local attachments to Supabase Storage
 
-The local and R2 backends use identical object keys
+The local and Supabase backends use identical object keys
 (`public/xx/yy/<uuid>` and `internal/xx/yy/<uuid>`). Migration therefore copies
 bytes without renaming keys and without changing database rows. The database's
 SHA-256 checksums remain valid because the bytes are not modified.
 
 Before the maintenance window:
 
-- Inventory the attachment count and total size. Confirm the R2 free allowance
-  can hold the objects plus any backup copy.
+- Inventory the attachment count and total size. Confirm the Supabase Free
+  storage, egress and cached-egress allowances can hold the objects plus any
+  backup copy.
 - Back up PostgreSQL and the local attachment tree.
-- Rehearse the procedure against a private staging bucket.
-- Confirm the R2 token is bucket-scoped and that the bucket is private.
+- Rehearse the procedure against a private staging project and bucket.
+- Confirm the Supabase bucket is private and that the S3 key pair is kept
+  server-side.
 - Confirm the local tree contains only `public/` and `internal/` plus the
   private `.tmp/` staging directory. Never copy `.tmp/`.
 
@@ -574,15 +607,15 @@ During the maintenance window:
    wait for in-flight requests to complete.
 2. Take a fresh PostgreSQL dump and a fresh local storage backup.
 3. Export the referenced keys from the database.
-4. Copy only those keys to R2. `rclone copy` preserves relative paths, so the
-   keys remain unchanged. `--checksum` verifies content during transfer.
+4. Copy only those keys to Supabase. `rclone copy` preserves relative paths, so
+   the keys remain unchanged. `--checksum` verifies content during transfer.
 5. Verify before switching traffic:
-   - every database key exists in the local tree and in R2;
-   - R2 has no unexpected objects under the ResolveX prefixes (record and
+   - every database key exists in the local tree and in Supabase;
+   - Supabase has no unexpected objects under the ResolveX prefixes (record and
      review any extras before deleting anything);
    - SHA-256 matches the database for every copied object.
-6. Set `ATTACHMENT_STORAGE_BACKEND=r2` and the R2 settings, then restart or
-   redeploy. Keep the local storage tree read-only and intact.
+6. Set `ATTACHMENT_STORAGE_BACKEND=supabase` and the five Supabase settings,
+   then restart or redeploy. Keep the local storage tree read-only and intact.
 7. Run a post-cutover smoke test on a disposable test ticket: upload, download
    and delete both a public attachment and an internal-note attachment; verify
    the objects appear under the expected prefixes and disappear on delete.
@@ -597,9 +630,9 @@ psql "$PG_DATABASE_URL" -Atc "
   SELECT storage_key FROM ticket_internal_note_attachments" \
   | sort -u > /tmp/resolvex-attachment-keys.txt
 
-rclone copy /data/attachments r2prod:resolvex-attachments-prod \
+rclone copy /data/attachments "supabaseprod:resolvex-attachments-prod" \
   --files-from /tmp/resolvex-attachment-keys.txt \
-  --checksum --transfers 4 --checkers 8
+  --checksum --transfers 4 --checkers 8 --s3-list-version 2
 ```
 
 If the local storage is a Docker named volume, mount it read-only into a
@@ -610,44 +643,46 @@ docker run --rm -it \
   --volume resolvex-attachments:/data/attachments:ro \
   --volume "$HOME/.config/rclone:/root/.config/rclone:ro" \
   --volume /tmp/resolvex-attachment-keys.txt:/tmp/resolvex-attachment-keys.txt:ro \
-  rclone/rclone copy /data/attachments r2prod:resolvex-attachments-prod \
-  --files-from /tmp/resolvex-attachment-keys.txt --checksum
+  rclone/rclone copy /data/attachments "supabaseprod:resolvex-attachments-prod" \
+  --files-from /tmp/resolvex-attachment-keys.txt --checksum --s3-list-version 2
 ```
 
 The `--files-from` path must be readable inside the container, as shown by the
 last volume mount.
 
-After cutover, new uploads go only to R2. The local copy becomes a historical
-snapshot. Do not delete it until the R2 backup has been verified and retained
-for the required period.
+After cutover, new uploads go only to Supabase. The local copy becomes a
+historical snapshot. Do not delete it until the Supabase backup has been
+verified and retained for the required period.
 
-### Rollback limitations after new R2 writes
+### Rollback limitations after new Supabase writes
 
-Before any new R2 write, rollback is simple: set
+Before any new Supabase write, rollback is simple: set
 `ATTACHMENT_STORAGE_BACKEND=local`, keep the local tree in place, and restart.
 The local copy is unchanged, and no database rows were added or removed.
 
-After new R2 writes, a backend switch is **not** a complete rollback:
+After new Supabase writes, a backend switch is **not** a complete rollback:
 
-- New uploads exist only in R2. Database rows point at keys that are absent
-  from the local tree, so downloads fail if the application is switched back
-  to `local` without a reverse copy.
-- Deletes performed in R2 do not remove the old local files. Switching back to
-  `local` leaves unreferenced files, which are orphans but not data loss.
-- Restoring a pre-cutover database while keeping the R2 bucket removes the
-  metadata for new uploads and turns those objects into orphans. Restoring an
-  old object set while keeping a newer database creates missing objects.
+- New uploads exist only in Supabase. Database rows point at keys that are
+  absent from the local tree, so downloads fail if the application is switched
+  back to `local` without a reverse copy.
+- Deletes performed in Supabase do not remove the old local files. Switching
+  back to `local` leaves unreferenced files, which are orphans but not data
+  loss.
+- Restoring a pre-cutover database while keeping the Supabase bucket removes
+  the metadata for new uploads and turns those objects into orphans. Restoring
+  an old object set while keeping a newer database creates missing objects.
 - Render's dashboard rollback reuses the target deploy's build artifact,
   Docker command and environment values for that rollback only, and disables
-  autodeploys; it does not roll back PostgreSQL or R2. Render's free plan can
-  roll back only to the two most recent previous deploys.
+  autodeploys; it does not roll back PostgreSQL or Supabase Storage. Render's
+  free plan can roll back only to the two most recent previous deploys.
 
 To roll back after new writes, choose one of these two procedures:
 
 1. **Reverse sync then switch back:** stop writes, copy every key referenced by
-   the current database from R2 to the local tree, verify checksums, then
-   switch to `local` and restart. Keep R2 read-only until the rollback is
-   confirmed.
+   the current database from Supabase to the local tree, verify checksums,
+   then switch to `local` and restart. Keep the Supabase bucket read-only until
+   the rollback is confirmed. Ensure the local tree is owned by UID/GID
+   `10001` for the container user.
 2. **Restore a matched backup:** stop writes, restore PostgreSQL and the
    object set from the same pre-cutover backup, then start the previous image.
    This discards all post-cutover writes; record and communicate that loss.
@@ -658,31 +693,36 @@ rollback mechanism; it invalidates all existing access tokens.
 
 ### Safe staging smoke test
 
-Use a dedicated private staging bucket, a dedicated bucket-scoped token and a
-staging database/Redis. Do not use production data or production credentials.
-Render Free allows only one free Postgres and one free Key Value instance per
-workspace, so a Render-hosted staging service cannot have separate free data
-stores from a Render-hosted production service in the same workspace. Run this
-smoke test on a local Docker host, in a second Render workspace (also subject to
-the Free limits), or while the single free database is still disposable; never
-point staging at the production bucket or reuse production credentials.
+Use a dedicated private staging Supabase project, staging bucket and staging
+S3 key pair, plus a staging database and Redis. Do not use production data or
+production credentials. Supabase Free permits at most two active projects, and
+a staging project counts against that limit and can pause after one week of
+inactivity. Render Free allows only one free Postgres and one free Key Value
+instance per workspace, so a Render-hosted staging service cannot have separate
+free data stores from a Render-hosted production service in the same workspace.
+Run this smoke test on a local Docker host, in a second Render workspace (also
+subject to Free limits), or while the single free database is still disposable;
+never point staging at the production Supabase project, bucket or keys.
 
-1. Create a private bucket such as `resolvex-attachments-staging` and a
-   bucket-scoped **Object Read & Write** token for it. Leave all public access
-   disabled. Configure a local rclone remote named `r2staging` for the staging
-   bucket's endpoint with the staging token, `acl = private` and
-   `no_check_bucket = true`, following the production remote pattern above.
+1. Create a private staging bucket such as `resolvex-attachments-staging` and a
+   separate staging S3 key pair. Leave all public access disabled. Configure a
+   local rclone remote named `supabasestaging` for the staging bucket's
+   endpoint, region and keys, with `provider = Other`, `force_path_style =
+   true`, `no_check_bucket = true` and `list_version = 2`, following the
+   production remote pattern above.
 2. Configure a staging deployment with `ENVIRONMENT=staging`, `DEBUG=False`,
-   staging `DATABASE_URL` and `REDIS_URL`, `ATTACHMENT_STORAGE_BACKEND=r2`,
-   the staging R2 settings, `WEB_CONCURRENCY=1` and
+   staging `DATABASE_URL` and `REDIS_URL`, `ATTACHMENT_STORAGE_BACKEND=supabase`,
+   the five staging Supabase settings, `WEB_CONCURRENCY=1` and
    `FORWARDED_ALLOW_IPS=*` on Render.
 3. Deploy or restart. Confirm `GET /api/v1/health` returns 200 and
-   `GET /api/v1/ready` returns 200. Remember that readiness does not test R2.
+   `GET /api/v1/ready` returns 200. Remember that readiness does not test
+   Supabase Storage.
 4. Create a test ticket and upload a small allowed file (for example a PDF or
    PNG) through the public attachment endpoint. Confirm:
    - the upload returns 201;
    - the response contains no bucket name, object key, endpoint or credential;
-   - `rclone lsf -R r2staging:resolvex-attachments-staging` shows a
+   - `rclone lsf -R --files-only --s3-list-version 2
+     supabasestaging:resolvex-attachments-staging` shows a
      `public/xx/yy/<uuid>` key;
    - downloading through the API returns the original bytes and the private
      `Cache-Control: private, no-store` and `X-Content-Type-Options: nosniff`
@@ -694,18 +734,19 @@ point staging at the production bucket or reuse production credentials.
 6. Restart or redeploy the staging service, then download both existing
    attachments again and confirm the bytes and checksums still match. This
    proves the objects survive an ephemeral Render filesystem cycle and that a
-   new instance can read them from R2.
+   new instance can read them from Supabase.
 7. Delete both attachments through the API. Confirm the database rows are gone
    and the corresponding objects are gone from the bucket.
 8. Inspect logs for credentials, bucket names, object keys and SDK exception
    details. The application logs only the operation name, exception type name
-   and, when available, the HTTP status code for R2 failures.
+   and, when available, the HTTP status code for storage failures.
 9. If this is a disposable staging database, remove or reset the test ticket,
    note and related rows with your normal staging cleanup procedure. Keep the
    staging bucket private even after the test.
 
-This procedure uses a few Class A/B operations and a small amount of storage,
-but verify the current free-tier quotas and any payment-method requirement
+This procedure uses a small number of requests, a little storage and a little
+egress. Deleted test objects stop counting toward storage when removed, but
+verify current Free-plan quotas, pause behavior and any payment-method terms
 before running it.
 
 ## Render deployment
@@ -731,8 +772,8 @@ reassess; this guide does not recommend enabling paid resources.
 6. Choose the **Free** instance type (0.1 CPU, 512 MB RAM).
 7. Choose the same region as the Postgres and Key Value instances.
 8. Set the health check path to `/api/v1/health`.
-9. Do not attach a persistent disk. Free services cannot use one, and the R2
-   backend does not need it.
+9. Do not attach a persistent disk. Free services cannot use one, and the
+   Supabase backend does not need it.
 
 ### Bind to Render's PORT
 
@@ -772,12 +813,12 @@ the running instance.
 | `DATABASE_URL` | Render Postgres internal URL, converted to `postgresql+psycopg://...` |
 | `REDIS_URL` | Render Key Value internal URL (`redis://...` or `rediss://...`) |
 | `JWT_ISSUER` / `JWT_AUDIENCE` | Keep consistent across instances; defaults are `resolvex` / `resolvex-api` |
-| `ATTACHMENT_STORAGE_BACKEND` | `r2` |
-| `R2_ACCOUNT_ID` | Cloudflare account ID |
-| `R2_BUCKET_NAME` | Private R2 bucket name |
-| `R2_ACCESS_KEY_ID` | Bucket-scoped token access key ID |
-| `R2_SECRET_ACCESS_KEY` | Bucket-scoped token secret access key |
-| `R2_ENDPOINT_URL` | Optional; set for a jurisdiction-specific bucket |
+| `ATTACHMENT_STORAGE_BACKEND` | `supabase` |
+| `SUPABASE_STORAGE_BUCKET_NAME` | Private Supabase Storage bucket name (`ticket-attachments`) |
+| `SUPABASE_STORAGE_ENDPOINT_URL` | `https://<project-ref>.storage.supabase.co/storage/v1/s3` |
+| `SUPABASE_STORAGE_REGION` | Supabase project region (for example `ap-northeast-1`) |
+| `SUPABASE_STORAGE_ACCESS_KEY_ID` | Server-side Supabase S3 access key ID |
+| `SUPABASE_STORAGE_SECRET_ACCESS_KEY` | Server-side Supabase S3 secret access key |
 | `ATTACHMENT_MAX_SIZE_BYTES` | `10485760` (default maximum) |
 | `MAX_REQUEST_BODY_SIZE_BYTES` | `1048576` (default) |
 | `WEB_CONCURRENCY` | `1` for the free 512 MB instance unless you have verified more |
@@ -785,7 +826,7 @@ the running instance.
 | `HSTS_MAX_AGE_SECONDS` | Optional; only when the public endpoint is HTTPS-only |
 
 Render sets `PORT` itself; do not add it unless you have a specific reason.
-`ATTACHMENT_STORAGE_DIR` is not needed with R2; the image's
+`ATTACHMENT_STORAGE_DIR` is not needed with Supabase Storage; the image's
 `/data/attachments` path is ephemeral and unused.
 
 Render Postgres and Key Value connection URLs are available from their
@@ -851,8 +892,13 @@ deployment:
   traffic. The next request can take about a minute while it starts. Clients
   should retry; health checks are not a substitute for user traffic.
 - **Ephemeral filesystem:** every deploy, restart and spin-down discards local
-  files. Use R2 for attachments. A local backend would leave database rows
-  pointing at missing files.
+  files. Use Supabase Storage for attachments. A local backend would leave
+  database rows pointing at missing files.
+- **Supabase Free plan limits:** Supabase documents 1 GB of file storage, 5 GB
+  of egress plus 5 GB of cached egress per month, a 50 MB per-upload limit and
+  at most two active projects on the Free plan. Free projects pause after one
+  week of inactivity and have no managed database backups. Verify the current
+  Supabase plan terms; do not assume storage or bandwidth is unlimited.
 - **Resources:** 0.1 CPU and 512 MB RAM. One Uvicorn worker is the safe
   starting point. Argon2 login hashing is CPU-intensive and may be slow on this
   plan. Monitor memory and do not run load tests against the free instance.
@@ -861,10 +907,11 @@ deployment:
   exhausted, all free web services in the workspace are suspended until the
   next month; unused hours do not roll over.
 - **Bandwidth:** the Hobby workspace includes 5 GB of outbound bandwidth per
-  month at the time of writing. Attachment uploads to R2 and API responses
-  (including downloads) count as outbound traffic. Overages are billed if a
-  payment method is attached; otherwise Render suspends free services for the
-  remainder of the month. Verify the current included amount and rates.
+  month at the time of writing. Attachment uploads to Supabase Storage and API
+  responses (including downloads) count as outbound traffic. Overages are
+  billed if a payment method is attached; otherwise Render suspends free
+  services for the remainder of the month. Verify the current included amount
+  and rates.
 - **Service-initiated traffic:** Render may suspend a free service that makes
   an uncommonly high volume of requests to external services, including object
   storage. Attachment-heavy workloads are a poor fit for the free plan.
@@ -913,11 +960,13 @@ recommend upgrading to a paid plan.
 
 ### Render deployment sequence
 
-1. Complete the R2 staging smoke test with a staging bucket, staging token and
-   staging database/Redis as described above. Never use the production bucket
-   or production credentials for the test.
-2. Create a separate private production R2 bucket and bucket-scoped token.
-   Keep the staging and production R2 settings distinct.
+1. Complete the Supabase staging smoke test with a separate staging project,
+   private staging bucket and staging S3 key pair as described above. Never use
+   the production bucket or production keys for the test.
+2. Create a separate private production Supabase bucket and S3 access key pair.
+   Keep the staging and production Supabase settings distinct. Remember that
+   all S3 keys for a project grant access to all buckets in that project, so a
+   separate project is the isolated option.
 3. Create the Render Postgres database and Key Value instance in the same
    region. Record their internal URLs. Remember that the free Postgres 30-day
    lifetime starts when the database is created.
@@ -932,24 +981,25 @@ recommend upgrading to a paid plan.
    binds Render's `PORT` and that the health check passes.
 8. Verify `GET /api/v1/health` returns 200, `GET /api/v1/ready` returns 200,
    and `/docs`, `/redoc` and `/openapi.json` return 404 in production. To
-   confirm live R2 access, upload, download and delete one small public
-   attachment on a disposable test ticket; remember that `/ready` does not test
-   R2.
-9. Set up external PostgreSQL dumps and R2 object backups. Free Render
-   Postgres has no managed backups, and R2 objects are not backed up
-   automatically.
-10. Monitor the free instance hours, bandwidth, database expiration date and
-    R2 usage. Do not assume the free tiers are permanent or unlimited.
+   confirm live Supabase Storage access, upload, download and delete one small
+   public attachment on a disposable test ticket; remember that `/ready` does
+   not test Supabase Storage.
+9. Set up external PostgreSQL dumps and Supabase object backups. Free Render
+   Postgres and Supabase Free projects have no managed backups, and Supabase
+   objects are not backed up automatically on the Free plan.
+10. Monitor the free instance hours, Render bandwidth, database expiration
+    date, Supabase Storage/egress usage, active-project count and project
+    inactivity. Do not assume the free tiers are permanent or unlimited.
 
 ### Render rollback
 
 Render's dashboard rollback reuses the target deploy's build artifact, Docker
 command, health check path and environment values for that rollback, and
 disables autodeploys so a later push does not redeploy the bad revision. It
-does not roll back PostgreSQL or R2, and the free plan can roll back only to
-the two most recent previous deploys. Before rolling back:
+does not roll back PostgreSQL or Supabase Storage, and the free plan can roll
+back only to the two most recent previous deploys. Before rolling back:
 
-1. Stop writes and take a fresh PostgreSQL dump and R2 object backup.
+1. Stop writes and take a fresh PostgreSQL dump and Supabase object backup.
 2. Roll back the Render deploy only if the previous image is compatible with
    the current schema.
 3. If a migration is not backward-compatible, restore the matching database
@@ -991,9 +1041,9 @@ application limit is lower, the API returns 413. HSTS is opt-in and must only
 be enabled when the public endpoint is HTTPS-only.
 
 Render terminates TLS and enforces its own request-size and timeout behavior;
-keep the application limits at or below what Render allows. The R2 upload path
-adds one outbound request per attachment, so account for R2 latency in upload
-timeouts.
+keep the application limits at or below what Render allows. The Supabase
+Storage upload path adds one outbound request per attachment, so account for
+Supabase Storage latency in upload timeouts.
 
 ## Workers and database connection budget
 
@@ -1023,12 +1073,13 @@ Both endpoints are public and require no authentication.
 
 - `GET /api/v1/health` is the lightweight liveness endpoint. It returns 200
   whenever the process can serve HTTP and does not touch PostgreSQL, Redis or
-  R2. The Docker health check uses this endpoint.
+  Supabase Storage. The Docker health check uses this endpoint.
 - `GET /api/v1/ready` is the readiness endpoint. It runs a `SELECT 1` against
   the database and pings the active Redis rate-limit backend. It returns 200
   when both checks pass and 503 otherwise. The response contains only fixed
   status values such as `ok` or `unavailable`; exception details, connection
-  strings and credentials are never returned. It does **not** test R2.
+  strings and credentials are never returned. It does **not** test Supabase
+  Storage.
 
 Use liveness for container restarts and readiness for load-balancer or
 orchestrator traffic admission. On Render, `/api/v1/health` is the recommended
@@ -1087,8 +1138,8 @@ against the Postgres external URL; see the Render section above.
 ## Backup and restore
 
 Back up PostgreSQL and attachment storage together. Attachment metadata lives
-in PostgreSQL while the bytes live in local storage or R2; restoring only one
-side leaves dangling rows or orphaned files.
+in PostgreSQL while the bytes live in local storage or Supabase Storage;
+restoring only one side leaves dangling rows or orphaned files.
 
 ### PostgreSQL
 
@@ -1126,20 +1177,22 @@ the application only after both are in place, then check readiness and verify
 that a sample attachment downloads. The database stores SHA-256 checksums for
 stored files; use them when investigating restore mismatches.
 
-### R2 attachment storage
+### Supabase Storage attachment storage
 
-Follow the R2 backup, restore and reconciliation procedure above. In summary:
-quiesce writes, dump PostgreSQL, copy objects into a dated prefix in a separate
-private backup bucket, verify checksums, and restore the database and object
-set from the same point in time. Free Render Postgres has no managed backups;
-the external dump is the only database recovery mechanism on the free plan.
+Follow the Supabase Storage backup, restore and reconciliation procedure above.
+In summary: quiesce writes, dump PostgreSQL, copy objects into a dated prefix
+in a separate private backup bucket or provider, verify checksums, and restore
+the database and object set from the same point in time. Free Render Postgres
+and Supabase Free projects have no managed backups; the external dump is the
+only database recovery mechanism on the free plan, and Supabase Free storage
+limits apply to all copies.
 
 ### Restore order
 
 1. Stop application traffic.
 2. Restore PostgreSQL into a fresh database.
-3. Restore the attachment tree or R2 objects with matching keys. For local
-   storage, use ownership `10001:10001` for the container user.
+3. Restore the attachment tree or Supabase Storage objects with matching keys.
+   For local storage, use ownership `10001:10001` for the container user.
 4. Start the application with the matching image version and storage backend.
 5. Check `/api/v1/ready`, logs and a sample public and internal attachment.
 
@@ -1159,30 +1212,32 @@ Never mix a new database schema with an old attachment layout, or an old
 database with files written by a newer version. Rotating `SECRET_KEY` is not a
 rollback mechanism; it invalidates all existing access tokens.
 
-For R2, a backend switch is only a complete rollback before new R2 writes. After
-new writes, reverse-sync the referenced objects to local storage or restore a
-matched database and object backup. See the R2 rollback limitations above.
-Render's deploy rollback does not revert PostgreSQL or R2 data.
+For Supabase Storage, a backend switch is only a complete rollback before new
+Supabase writes. After new writes, reverse-sync the referenced objects to local
+storage or restore a matched database and object backup. See the Supabase
+Storage rollback limitations above. Render's deploy rollback does not revert
+PostgreSQL or Supabase object data.
 
 ## Common operational failures
 
 | Symptom | Likely cause and action |
 | --- | --- |
 | Startup fails with `Rate limiter backend is unavailable` | Redis is unreachable, credentials are wrong, or `REDIS_URL` is missing in staging/production. Check network and secret configuration. |
-| Startup fails with `R2_ACCOUNT_ID, ... must be configured` | `ATTACHMENT_STORAGE_BACKEND=r2` is set but one or more R2 settings are missing. Add all required values and restart. |
+| Startup fails with `SUPABASE_STORAGE_..., ... must be configured` | `ATTACHMENT_STORAGE_BACKEND=supabase` is set but one or more required Supabase settings are missing. Add all five values and restart. |
 | `/api/v1/ready` returns 503 with `database: unavailable` | PostgreSQL is down, the URL is wrong, the pool is exhausted, the free database expired, or the network is blocked. Check the database and connection budget. |
 | `/api/v1/ready` returns 503 with `redis: unavailable` | Redis is down or unreachable. The API fails closed for rate-limited authentication. On Render Free, check whether Key Value is restarting or in maintenance. |
-| `/api/v1/ready` returns 200 but attachment upload/download returns 500 `Attachment storage is unavailable` | Readiness does not test R2. Check the bucket name, token scope, endpoint, credential rotation and R2 status. Inspect logs for the safe operation/status warning. |
-| Attachment upload returns 500 after a credential change | Workers cache the R2 client. Restart or redeploy after changing R2 settings. |
+| `/api/v1/ready` returns 200 but attachment upload/download returns 500 `Attachment storage is unavailable` | Readiness does not test Supabase Storage. Check the bucket name, S3 key pair, endpoint, region, credential rotation, project pause state and network. Inspect logs for the safe operation/status warning. |
+| Attachment upload returns 500 after a credential change | Workers cache the Supabase client. Restart or redeploy after changing the bucket, region, endpoint or S3 keys. |
 | Attachment download returns 500 for some rows after a restore or migration | The database references keys that are missing from the bucket. Run the reconciliation procedure; do not delete metadata to hide the problem. |
-| R2 returns 403 or `AccessDenied` | The token is not scoped to the bucket, lacks Object Read & Write, is expired or revoked, or the endpoint is wrong. Create a correctly scoped token and restart. |
-| R2 endpoint validation fails | `R2_ENDPOINT_URL` must be HTTPS, have a valid host, no credentials, no query/fragment and no non-root path. Remove the bucket name from the endpoint. |
+| Supabase returns 403 or `AccessDenied` | The S3 access key pair is invalid, revoked or from another project, or the endpoint/region is wrong. Generate or copy the correct project S3 keys and restart. |
+| Supabase Storage endpoint validation fails | `SUPABASE_STORAGE_ENDPOINT_URL` must be HTTPS, have a valid host, no credentials, no query/fragment and the exact `/storage/v1/s3` path. Use the direct storage hostname and remove the bucket name from the endpoint. |
+| Attachment operations fail after normally working | The Supabase Free project may be paused after one week of inactivity, or its 1 GB storage/5 GB egress allowance may be exhausted. Check dashboard usage and project status; verify current Free terms. |
 | Startup rejects `SECRET_KEY` | The key is shorter than 32 characters or contains a placeholder fragment. Generate a new secret. |
 | Startup rejects `DATABASE_URL` | Staging/production require an explicit PostgreSQL URL; SQLite is not supported. |
 | Startup rejects `REDIS_URL` | Staging/production require an explicit `redis://` or `rediss://` URL. |
 | `/docs`, `/redoc` or `/openapi.json` return 404 | Expected in production; documentation is disabled there. |
 | Uploads return 413 | The proxy limit is below the attachment allowance, or the file exceeds `ATTACHMENT_MAX_SIZE_BYTES`. Align the limits. |
-| `Permission denied` under `/data/attachments` | The mounted directory is not writable by UID/GID `10001`. Fix ownership or use the image's named volume. With R2, this path is not used for objects. |
+| `Permission denied` under `/data/attachments` | The mounted directory is not writable by UID/GID `10001`. Fix ownership or use the image's named volume. With Supabase Storage, this path is not used for objects. |
 | PostgreSQL reports too many connections | Worker count multiplied by 15 exceeds the server budget. Reduce `WEB_CONCURRENCY` or raise `max_connections`/use a pooler. |
 | Alembic reports multiple heads | The migration chain is not linear. Resolve the branch and keep exactly one head before deploying. |
 | Container health check fails | The process is not listening, startup configuration is invalid, or the port is blocked. Inspect logs and `/api/v1/health`. |
@@ -1202,16 +1257,21 @@ Render's deploy rollback does not revert PostgreSQL or R2 data.
   Dockerfile must never declare secret `ARG` or `ENV` values.
 - The local attachment directory is private; do not mount it under a static web
   root.
-- The R2 bucket is private. Do not enable public access, public development
-  URLs, custom domains, public bucket policies, ACLs or presigned URLs.
-- Use bucket-scoped Object Read & Write tokens, not account-wide admin tokens.
-  Rotate them through the secret manager and restart the deployment.
-- R2 credentials and SDK details are never returned in API responses. The
-  application masks secret settings and maps storage failures to a generic
+- The Supabase Storage bucket is private. Do not enable public bucket access,
+  public object URLs, signed/presigned URLs, browser access or public storage
+  policies.
+- Supabase S3 access keys grant full access to all S3 operations across all
+  buckets in the project and bypass RLS policies, so treat them as
+  server-side project-wide secrets. Store them only in the secret manager or
+  protected deployment environment, rotate them through the dashboard and
+  restart the deployment.
+- Supabase credentials and SDK details are never returned in API responses.
+  The application masks secret settings and maps storage failures to a generic
   error; do not weaken that behavior in operator tooling.
 - Keep `DEBUG=False` in staging and production.
 - Rotate `SECRET_KEY` and Redis credentials through your secret manager, then
   restart the deployment. Rotating `SECRET_KEY` signs out all users.
-- Free tiers are not a security or durability guarantee. Render Free and R2
-  free-tier terms, quotas, expiration and payment requirements can change;
-  verify them before handling real user data.
+- Free tiers are not a security or durability guarantee. Render Free and
+  Supabase Free plan terms, quotas, inactivity pauses, backup exclusions,
+  expiration and payment requirements can change; verify them before handling
+  real user data.

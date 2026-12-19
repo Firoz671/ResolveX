@@ -37,7 +37,7 @@ production deployment guide.
 - Staff-only internal notes with a dedicated model and table
 - Internal notes are isolated from customer-facing message and ticket responses
 - Public ticket attachments and staff-only internal-note attachments
-- Private attachment storage (local filesystem or Cloudflare R2) with separate
+- Private attachment storage (local filesystem or Supabase Storage) with separate
   `public/` and `internal/` prefixes, server-generated UUID keys and SHA-256
   checksums
 - Signature-based content validation, filename sanitization and a 10 MiB limit
@@ -190,7 +190,8 @@ If you already have an older `.env` without `ENVIRONMENT`, add
 Attachment settings:
 
 ```dotenv
-# local (default) or r2. The r2 backend requires the R2_* settings from .env.example.
+# local (default) or supabase. The supabase backend requires the
+# SUPABASE_STORAGE_* settings from .env.example.
 ATTACHMENT_STORAGE_BACKEND=local
 # Private path for the local backend, outside app/ and any static mount.
 ATTACHMENT_STORAGE_DIR=./storage/attachments
@@ -200,12 +201,13 @@ ATTACHMENT_MAX_SIZE_BYTES=10485760
 
 The local storage directory is ignored by Git. Keep it outside any web server
 static root. For production, use a dedicated private volume (local backend) or
-a private Cloudflare R2 bucket (`ATTACHMENT_STORAGE_BACKEND=r2` with
-`R2_ACCOUNT_ID`, `R2_BUCKET_NAME`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`
-and optional `R2_ENDPOINT_URL`). The R2 backend is required on hosts with an
-ephemeral filesystem such as Render Free. See
-[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md#cloudflare-r2-deployment) for bucket
-privacy, credential, backup, migration and smoke-test requirements.
+a private Supabase Storage bucket (`ATTACHMENT_STORAGE_BACKEND=supabase` with
+`SUPABASE_STORAGE_BUCKET_NAME`, `SUPABASE_STORAGE_ENDPOINT_URL`,
+`SUPABASE_STORAGE_REGION`, `SUPABASE_STORAGE_ACCESS_KEY_ID` and
+`SUPABASE_STORAGE_SECRET_ACCESS_KEY`). The Supabase backend is required on
+hosts with an ephemeral filesystem such as Render Free. See
+[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md#supabase-storage-deployment) for bucket
+privacy, credential, backup, migration, quota and smoke-test requirements.
 
 ### HTTP request limits and security headers
 
@@ -386,7 +388,7 @@ docker run --detach --name resolvex \
 Use `/api/v1/health` for liveness and `/api/v1/ready` for readiness. Production
 disables `/docs`, `/redoc` and `/openapi.json`. See
 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for required environment variables
-(including one-off migration jobs), local volume permissions, Cloudflare R2
+(including one-off migration jobs), local volume permissions, Supabase Storage
 bucket and credential setup, reverse-proxy and request-size alignment, worker
 sizing and the approximately 15 database connections per worker, migrations,
 PostgreSQL and attachment backup/restore, rollback guidance and common
@@ -394,14 +396,14 @@ operational failures.
 
 Render runs the same image as a Docker web service bound to its injected
 `PORT`. Because Render's filesystem is ephemeral, configure
-`ATTACHMENT_STORAGE_BACKEND=r2` with a private Cloudflare R2 bucket rather than
-a local attachment volume, and use `WEB_CONCURRENCY=1` and
+`ATTACHMENT_STORAGE_BACKEND=supabase` with a private Supabase Storage bucket
+rather than a local attachment volume, and use `WEB_CONCURRENCY=1` and
 `FORWARDED_ALLOW_IPS=*` on the Free plan. Render Free is suitable for
 evaluation and staging only: free Postgres expires after 30 days, free Key
 Value is in-memory, services spin down after idle periods, and instance hours,
 bandwidth and outbound traffic are limited. Verify current provider quotas and
-payment-method/overage terms before deploying; the step-by-step Render and R2
-guides are in
+payment-method/overage terms before deploying; the step-by-step Render and
+Supabase guides are in
 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md#render-deployment).
 
 ## Development dependencies and tooling
