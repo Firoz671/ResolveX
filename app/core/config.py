@@ -1,11 +1,12 @@
+import ipaddress
 import re
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal, Self
+from typing import Annotated, Literal, Self
 from urllib.parse import urlsplit
 
 from pydantic import Field, SecretStr, field_validator, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
 
@@ -24,6 +25,55 @@ def _is_valid_hostname(hostname: str) -> bool:
     if not normalized or len(normalized) > 253:
         return False
     return all(_HOSTNAME_LABEL.fullmatch(label) for label in normalized.split("."))
+
+
+def _is_localhost_hostname(hostname: str) -> bool:
+    normalized = hostname.lower().rstrip(".")
+    if normalized == "localhost" or normalized.endswith(".localhost"):
+        return True
+    try:
+        address = ipaddress.ip_address(normalized)
+    except ValueError:
+        return False
+    return address.is_loopback or address.is_unspecified
+
+
+def _validate_cors_origin_format(origin: str) -> None:
+    if not origin:
+        raise ValueError("CORS_ALLOWED_ORIGINS entries must not be empty")
+    if "*" in origin:
+        raise ValueError("CORS_ALLOWED_ORIGINS must contain exact origins, not wildcards")
+    if any(character.isspace() for character in origin):
+        raise ValueError("CORS_ALLOWED_ORIGINS origins must not contain whitespace")
+    if "?" in origin or "#" in origin:
+        raise ValueError("CORS_ALLOWED_ORIGINS must not include query strings or fragments")
+    if "@" in origin or "\\" in origin:
+        raise ValueError("CORS_ALLOWED_ORIGINS must not include credentials or backslashes")
+    try:
+        parsed = urlsplit(origin)
+        _ = parsed.port
+    except ValueError:
+        raise ValueError("CORS_ALLOWED_ORIGINS must contain valid origins") from None
+    if parsed.scheme not in {"http", "https"}:
+        raise ValueError("CORS_ALLOWED_ORIGINS must use http:// or https:// origins")
+    if not parsed.netloc or not parsed.hostname or parsed.netloc.endswith(":"):
+        raise ValueError("CORS_ALLOWED_ORIGINS must contain valid origins")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("CORS_ALLOWED_ORIGINS must not include credentials")
+    if parsed.path:
+        raise ValueError(
+            "CORS_ALLOWED_ORIGINS must contain exact origins without paths or trailing slashes"
+        )
+    if parsed.query or parsed.fragment:
+        raise ValueError("CORS_ALLOWED_ORIGINS must not include query strings or fragments")
+    hostname = parsed.hostname
+    if hostname is None:
+        raise ValueError("CORS_ALLOWED_ORIGINS must contain valid origins")
+    try:
+        ipaddress.ip_address(hostname)
+    except ValueError:
+        if not _is_valid_hostname(hostname):
+            raise ValueError("CORS_ALLOWED_ORIGINS must use valid hostnames") from None
 
 
 class Settings(BaseSettings):
@@ -54,6 +104,7 @@ class Settings(BaseSettings):
     register_rate_limit_ip_window_seconds: int = Field(default=3600, gt=0)
     jwt_issuer: str = Field(default="resolvex", min_length=1)
     jwt_audience: str = Field(default="resolvex-api", min_length=1)
+    cors_allowed_origins: Annotated[list[str], NoDecode] = Field(default_factory=list)
 
     model_config = SettingsConfigDict(
         env_file=PROJECT_ROOT / ".env",
@@ -63,6 +114,30 @@ class Settings(BaseSettings):
         hide_input_in_errors=True,
         env_ignore_empty=True,
     )
+
+    @field_validator("cors_allowed_origins", mode="before")
+    @classmethod
+    def _parse_cors_allowed_origins(cls, value: object) -> list[str]:
+        if value is None:
+            return []
+        if isinstance(value, str):
+            if not value.strip():
+                return []
+            origins = [item.strip() for item in value.split(",")]
+        elif isinstance(value, (list, tuple, set, frozenset)):
+            origins = []
+            for item in value:
+                if not isinstance(item, str):
+                    raise ValueError(
+                        "CORS_ALLOWED_ORIGINS must be a comma-separated list of origins"
+                    )
+                origins.append(item.strip())
+        else:
+            raise ValueError("CORS_ALLOWED_ORIGINS must be a comma-separated list of origins")
+
+        for origin in origins:
+            _validate_cors_origin_format(origin)
+        return origins
 
     @field_validator("secret_key")
     @classmethod
@@ -192,6 +267,27 @@ class Settings(BaseSettings):
         if "redis_url" not in self.model_fields_set or self.redis_url is None:
             raise ValueError("REDIS_URL must be explicitly configured in staging and production")
 
+        return self
+
+    @model_validator(mode="after")
+    def _validate_cors_configuration(self) -> Self:
+        if self.environment not in STRICT_ENVIRONMENTS:
+            return self
+
+        for origin in self.cors_allowed_origins:
+            parsed = urlsplit(origin)
+            hostname = parsed.hostname
+            if hostname is None:
+                raise ValueError("CORS_ALLOWED_ORIGINS must contain valid origins")
+            if _is_localhost_hostname(hostname):
+                raise ValueError(
+                    "CORS_ALLOWED_ORIGINS must not include localhost origins in staging and "
+                    "production"
+                )
+            if parsed.scheme != "https":
+                raise ValueError(
+                    "CORS_ALLOWED_ORIGINS must use https:// in staging and production"
+                )
         return self
 
 

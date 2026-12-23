@@ -13,6 +13,8 @@ SUPABASE_ACCESS_KEY_ID = "test-access-key-id"
 SUPABASE_SECRET_ACCESS_KEY = "test-secret-access-key-value"
 SUPABASE_ENDPOINT_URL = "https://test-project-ref.storage.supabase.co/storage/v1/s3"
 SUPABASE_REGION = "ap-northeast-1"
+CORS_ORIGIN = "https://frontend.example"
+CORS_LOCALHOST_ORIGIN = "http://localhost:5173"
 
 
 def build_settings(**overrides: object) -> Settings:
@@ -33,6 +35,16 @@ def build_supabase_settings(**overrides: object) -> Settings:
         "supabase_storage_region": SUPABASE_REGION,
         "supabase_storage_access_key_id": SUPABASE_ACCESS_KEY_ID,
         "supabase_storage_secret_access_key": SUPABASE_SECRET_ACCESS_KEY,
+    }
+    values.update(overrides)
+    return build_settings(**values)
+
+
+def build_strict_settings(environment: str, **overrides: object) -> Settings:
+    values: dict[str, object] = {
+        "environment": environment,
+        "database_url": POSTGRES_URL,
+        "redis_url": REDIS_URL,
     }
     values.update(overrides)
     return build_settings(**values)
@@ -250,6 +262,164 @@ def test_hsts_max_age_is_configurable(max_age: int):
 def test_negative_hsts_max_age_is_rejected():
     with pytest.raises(ValidationError):
         build_settings(hsts_max_age_seconds=-1)
+
+
+def test_cors_allowed_origins_is_empty_by_default():
+    assert build_settings().cors_allowed_origins == []
+
+
+def test_cors_allowed_origins_parses_comma_separated_values():
+    settings = build_settings(
+        cors_allowed_origins=(
+            f"  {CORS_ORIGIN} , {CORS_LOCALHOST_ORIGIN} , https://admin.example:8443  "
+        )
+    )
+
+    assert settings.cors_allowed_origins == [
+        CORS_ORIGIN,
+        CORS_LOCALHOST_ORIGIN,
+        "https://admin.example:8443",
+    ]
+
+
+def test_cors_allowed_origins_accepts_list_values():
+    origins = [CORS_ORIGIN, "https://admin.example"]
+
+    assert build_settings(cors_allowed_origins=origins).cors_allowed_origins == origins
+
+
+def test_cors_allowed_origins_are_loaded_from_environment(monkeypatch):
+    monkeypatch.setenv("CORS_ALLOWED_ORIGINS", f"{CORS_LOCALHOST_ORIGIN}, {CORS_ORIGIN}")
+
+    settings = Settings(_env_file=None, environment="test", secret_key=TEST_SECRET)
+
+    assert settings.cors_allowed_origins == [CORS_LOCALHOST_ORIGIN, CORS_ORIGIN]
+
+
+@pytest.mark.parametrize("environment", ["development", "test"])
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "http://localhost:5173",
+        "http://localhost",
+        "http://127.0.0.1:3000",
+        "http://[::1]:3000",
+        "https://frontend.example",
+        "https://frontend.example:8443",
+    ],
+)
+def test_non_strict_environments_allow_localhost_and_http_cors_origins(
+    environment: str, origin: str
+):
+    settings = build_settings(environment=environment, cors_allowed_origins=origin)
+
+    assert settings.cors_allowed_origins == [origin]
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "*",
+        "https://*.example",
+        "https://frontend.example/*",
+    ],
+)
+def test_cors_allowed_origins_rejects_wildcards(origin: str):
+    with pytest.raises(ValidationError, match="wildcard"):
+        build_settings(cors_allowed_origins=origin)
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "https://frontend.example/",
+        "http://localhost:5173/",
+        "https://frontend.example/app",
+        "https://frontend.example/api/v1",
+        "https://frontend.example?debug=1",
+        "https://frontend.example/?debug=1",
+        "https://frontend.example#section",
+        "https://frontend.example/#section",
+    ],
+)
+def test_cors_allowed_origins_rejects_paths_queries_fragments_and_trailing_slashes(
+    origin: str,
+):
+    with pytest.raises(ValidationError):
+        build_settings(cors_allowed_origins=origin)
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "frontend.example",
+        "//frontend.example",
+        "ftp://frontend.example",
+        "https://",
+        "https:///frontend.example",
+        "https://user:password@frontend.example",
+        "https://frontend.example:not-a-port",
+        "https://frontend.example:",
+        "https://bad_host.example",
+        "https://frontend.example\\path",
+        f"{CORS_ORIGIN},,https://admin.example",
+        f"{CORS_ORIGIN},",
+    ],
+)
+def test_invalid_cors_origins_are_rejected(origin: str):
+    with pytest.raises(ValidationError):
+        build_settings(cors_allowed_origins=origin)
+
+
+def test_invalid_cors_origin_error_does_not_expose_submitted_value():
+    submitted = "https://frontend.example/path-with-sensitive-token"
+
+    with pytest.raises(ValidationError) as exc_info:
+        build_settings(cors_allowed_origins=submitted)
+
+    assert submitted not in str(exc_info.value)
+
+
+@pytest.mark.parametrize("environment", ["staging", "production"])
+def test_strict_environments_require_https_cors_origins(environment: str):
+    with pytest.raises(ValidationError, match="https://"):
+        build_strict_settings(
+            environment,
+            cors_allowed_origins="http://frontend.example",
+        )
+
+
+@pytest.mark.parametrize("environment", ["staging", "production"])
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "https://localhost",
+        "https://localhost:5173",
+        "http://localhost:5173",
+        "https://app.localhost",
+        "https://127.0.0.1:3000",
+        "http://127.0.0.1:3000",
+        "https://[::1]:3000",
+    ],
+)
+def test_strict_environments_reject_localhost_cors_origins(environment: str, origin: str):
+    with pytest.raises(ValidationError, match="localhost"):
+        build_strict_settings(
+            environment,
+            cors_allowed_origins=origin,
+        )
+
+
+@pytest.mark.parametrize("environment", ["staging", "production"])
+def test_strict_environments_accept_https_cors_origins(environment: str):
+    origins = [CORS_ORIGIN, "https://admin.example:8443"]
+
+    settings = build_strict_settings(
+        environment,
+        cors_allowed_origins=",".join(origins),
+    )
+
+    assert settings.cors_allowed_origins == origins
 
 
 def test_env_file_is_resolved_from_project_root():

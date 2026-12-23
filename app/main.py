@@ -1,9 +1,10 @@
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from typing import TypedDict
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
@@ -41,6 +42,11 @@ class DocumentationURLs(TypedDict):
     docs_url: str | None
     redoc_url: str | None
     openapi_url: str | None
+
+
+CORS_ALLOWED_METHODS = ("GET", "POST", "PATCH", "DELETE", "OPTIONS")
+CORS_ALLOWED_HEADERS = ("Authorization", "Content-Type")
+CORS_MAX_AGE_SECONDS = 600
 
 
 def _documentation_urls(environment: str) -> DocumentationURLs:
@@ -99,6 +105,23 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
                 close_attachment_storage()
 
 
+def _configure_middleware(application: FastAPI, *, allowed_origins: Sequence[str]) -> None:
+    application.add_middleware(
+        CORSMiddleware,
+        allow_origins=list(allowed_origins),
+        allow_credentials=False,
+        allow_methods=list(CORS_ALLOWED_METHODS),
+        allow_headers=list(CORS_ALLOWED_HEADERS),
+        max_age=CORS_MAX_AGE_SECONDS,
+    )
+    # add_middleware inserts at the front, so adding SecurityHeadersMiddleware last
+    # keeps it outermost and ensures preflight responses receive security headers.
+    application.add_middleware(
+        SecurityHeadersMiddleware,
+        hsts_max_age=settings.hsts_max_age_seconds,
+    )
+
+
 app = FastAPI(
     title=settings.app_name,
     version=settings.app_version,
@@ -108,10 +131,7 @@ app = FastAPI(
     **_documentation_urls(settings.environment),
     lifespan=lifespan,
 )
-app.add_middleware(
-    SecurityHeadersMiddleware,
-    hsts_max_age=settings.hsts_max_age_seconds,
-)
+_configure_middleware(app, allowed_origins=settings.cors_allowed_origins)
 
 
 @app.exception_handler(RequestValidationError)
