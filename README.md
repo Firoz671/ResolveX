@@ -192,7 +192,7 @@ ResolveX has three roles:
 Important access rules:
 
 - Public registration always creates a **Customer** account.
-- `python -m app.create_admin` creates the initial administrator. There is no user creation or role-management API yet; additional Agent and Admin accounts must be provisioned as an operational database or script step.
+- `python -m app.create_admin` creates the initial administrator. `python -m app.provision_accounts` provisions one fixed-role Admin and one fixed-role Agent in a single transaction, interactively with `getpass`. There is still no user creation or role-management API.
 - Every endpoint except `GET /api/v1/health`, `GET /api/v1/ready`, `POST /api/v1/auth/register` and `POST /api/v1/auth/login` requires `Authorization: Bearer <access_token>`.
 - An inaccessible ticket returns **404**, not **403**, so ticket existence is not disclosed across visibility scopes.
 - Role authorization uses the current database user record, so deactivation and role changes take effect on the next request.
@@ -523,9 +523,9 @@ Operational rules:
 
 ## Testing and CI
 
-The suite currently collects **858 tests**: 851 standard tests plus 7 Redis integration tests that skip when `TEST_REDIS_URL` is unset. Coverage is measured with `pytest-cov` and CI enforces an **80%** minimum.
+The suite currently collects **990 tests**: 983 standard tests plus 7 Redis integration tests that skip when `TEST_REDIS_URL` is unset. Coverage is measured with `pytest-cov` and CI enforces an **80%** minimum.
 
-Test coverage includes authentication, role visibility, ticket creation, editing, assignment, lifecycle transitions, priority updates, search, filters, sorting, pagination, public conversations, internal notes, public and internal attachments, activity timeline, notifications, dashboard aggregates and metrics, invalid input, database constraints, configuration, readiness, security headers, migrations and complete end-to-end workflows.
+Test coverage includes authentication, role visibility, ticket creation, editing, assignment, lifecycle transitions, priority updates, search, filters, sorting, pagination, public conversations, internal notes, public and internal attachments, activity timeline, notifications, dashboard aggregates and metrics, invalid input, database constraints, configuration, readiness, security headers, migrations, Admin/Agent provisioning and complete end-to-end workflows.
 
 ### Test database behavior
 
@@ -668,7 +668,15 @@ Create the initial administrator:
 python -m app.create_admin
 ```
 
-The script prompts for name, email and password. Keep the admin credentials secure. Additional Agent and Admin accounts must be provisioned as an operational database or script step because there is no user creation or role-management API yet.
+The script prompts for name, email and password. Keep the admin credentials secure.
+
+Provision one Admin and one Agent together in a single transaction after migrations have run:
+
+```powershell
+python -m app.provision_accounts
+```
+
+The interactive script uses `getpass` and asks for a password confirmation for each account. It creates exactly one `admin` and one `agent` with fixed roles; emails are normalized and validated with the existing `UserCreate` conventions. Re-running with the exact existing Admin/Agent email and role pair is an idempotent no-op. Partial, mismatched or role-swapped existing accounts abort without changes, and unrelated accounts are never modified. Failures roll back explicitly, and the script never creates schema (`Base.metadata.create_all()` is not used) or prints passwords, hashes, database credentials, raw SQL errors or tracebacks. Database target output is sanitized to strip credentials, query strings and fragments. Production, staging and non-local database targets require an interactive TTY and exact confirmation by typing `PROVISION` before any database connection is opened. There is still no user creation or role-management API.
 
 For development tooling:
 
@@ -896,8 +904,10 @@ ResolveX/
 │   ├── models/                     # Users, tickets, messages, notes, attachments, activity, notifications
 │   ├── schemas/                    # Pydantic request/response schemas
 │   ├── services/                   # Business logic, visibility and transactional workflows
+│   │   └── provisioning.py         # Atomic fixed-role Admin and Agent provisioning
 │   ├── main.py                     # FastAPI application, health and readiness
-│   └── create_admin.py             # Initial administrator bootstrap
+│   ├── create_admin.py             # Initial administrator bootstrap
+│   └── provision_accounts.py       # Interactive Admin and Agent provisioning CLI
 ├── migrations/
 │   └── versions/                   # Alembic revisions 0001-0008
 ├── tests/                          # Pytest suite
@@ -1230,7 +1240,7 @@ Internal-note attachment responses contain `id`, `internal_note_id`, `original_f
 | Complete | Live production deployment on Render Free with Neon Free, Upstash Free Redis and Supabase Free Storage |
 | Complete | Six-job GitHub Actions CI pipeline with an 80% coverage gate |
 | Planned | Frontend application; not implemented in this repository |
-| Not implemented | User creation and role-management API; Agent and Admin provisioning is currently an operational database/script step |
+| Not implemented | User creation and role-management API; Admin and Agent accounts are provisioned through `python -m app.provision_accounts` |
 | Not implemented | Email, push or WebSocket notification delivery; notifications are in-app only |
 | Not implemented | Background workers, exports and a caching layer |
 

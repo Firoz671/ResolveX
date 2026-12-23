@@ -976,7 +976,9 @@ recommend upgrading to a paid plan.
    `ENVIRONMENT=production`, `WEB_CONCURRENCY=1` and `FORWARDED_ALLOW_IPS=*`.
    Keep secrets out of the repository.
 6. Run migrations from a trusted workstation against the Postgres external URL
-   before sending production traffic.
+   before sending production traffic. On a fresh deployment, run
+   `python -m app.provision_accounts` from an interactive TTY against the same
+   database after migrations to create the initial Admin and Agent accounts.
 7. Deploy the service. Watch the build and runtime logs. Confirm the process
    binds Render's `PORT` and that the health check passes.
 8. Verify `GET /api/v1/health` returns 200, `GET /api/v1/ready` returns 200,
@@ -1135,6 +1137,73 @@ for a backup, and a failed migration can leave the schema in an intermediate
 state. On Render Free, run the same commands from an external workstation
 against the Postgres external URL; see the Render section above.
 
+## Account provisioning
+
+`python -m app.provision_accounts` provisions one fixed-role Admin and one
+fixed-role Agent in a single database transaction. Run migrations first; the
+script never creates schema and does not use `Base.metadata.create_all()`.
+There is no API for creating or changing staff roles, so this CLI is the staff
+provisioning path alongside `python -m app.create_admin`.
+
+The script reads the normal application settings and prompts interactively for
+the Admin full name, email, password and password confirmation, then the Agent
+details. Password input uses `getpass`; passwords are hashed with the existing
+`hash_password` function and are never echoed. Inputs use the existing
+`UserCreate` validation conventions, emails are normalized to lowercase, and
+the Admin and Agent emails must be different.
+
+Provisioning behavior:
+
+- Both accounts are added in one transaction with one commit. Passwords are
+  stored only as Argon2 hashes.
+- Roles are fixed to `admin` and `agent`; there is no role option or arbitrary
+  role argument.
+- Re-running with the exact existing Admin and Agent email/role pair is an
+  idempotent no-op: both existing rows and their names, hashes and active state
+  are left unchanged.
+- If only one target email exists, either target email has the wrong role, or
+  the two roles are swapped, the command aborts without creating or modifying
+  any account.
+- Unrelated existing accounts are never modified.
+- Any failure triggers an explicit rollback; a failed run does not leave a
+  partially provisioned Admin or Agent.
+- The command never prints passwords, password hashes, database credentials,
+  raw SQL errors or tracebacks.
+
+Before opening a database session, the script prints a sanitized target
+summary: backend, local/non-local classification, host, port and database name
+for network databases, or only the database basename for SQLite. Usernames,
+passwords, query strings and fragments are never displayed.
+
+Production, staging and non-local database targets are guarded. On those
+targets the script requires an interactive TTY (`sys.stdin.isatty()`) and asks
+the operator to type `PROVISION` exactly. A missing TTY, wrong case or any other
+confirmation aborts before a database connection is made. Only development or
+test with a local database target skips this extra target confirmation; the
+password confirmation prompts still apply.
+
+Run it from a trusted workstation or a one-off container using the same
+strict environment settings as the API. With Docker, allocate a TTY (`-it`) for
+guarded targets and pass secrets by environment variable name rather than on
+the command line:
+
+```sh
+docker run --rm -it --network resolvex \
+  -e ENVIRONMENT=production \
+  -e DEBUG=False \
+  -e SECRET_KEY \
+  -e DATABASE_URL \
+  -e REDIS_URL \
+  resolvex:4.1 python -m app.provision_accounts
+```
+
+`--network resolvex` must be a network that can reach PostgreSQL. If
+`ATTACHMENT_STORAGE_BACKEND=supabase` is set, the Supabase Storage settings must
+also be present because application settings validation runs at import time;
+the provisioning command itself does not use attachment storage. Keep the
+provisioned passwords in the approved secret store; do not paste them into
+tickets, shell history, logs or repository files.
+
 ## Backup and restore
 
 Back up PostgreSQL and attachment storage together. Attachment metadata lives
@@ -1246,6 +1315,9 @@ PostgreSQL or Supabase object data.
 | Render free Postgres is unavailable after about 30 days | The free database expired. Restore the external dump into a new database and update `DATABASE_URL`; verify the current grace period. |
 | Render free services are suspended | Free instance hours or bandwidth were exhausted, or service-initiated traffic was too high. Wait for the next month or reduce usage; do not assume paid overages are acceptable. |
 | Timestamps look shifted | PostgreSQL sessions are forced to UTC. Keep clients and reports in UTC and do not override the session timezone. |
+| `provision_accounts` exits with a TTY or confirmation error | Production, staging and non-local database targets require an interactive terminal and the exact confirmation `PROVISION`. Run the command interactively from a trusted workstation or with `docker run -it`; no database connection was attempted. |
+| `provision_accounts` reports existing accounts do not match the required pair | A target email is partially present, belongs to another role, or the Admin/Agent roles are swapped. The transaction rolled back without changes. Inspect the existing accounts before retrying; do not delete unrelated users blindly. |
+| `provision_accounts` reports a database operation failure | No accounts were changed and the transaction was rolled back. Check `/api/v1/ready`, `DATABASE_URL`, network access and that migrations have run. The command intentionally hides raw SQL details; inspect database logs if needed. |
 
 ## Security notes
 
